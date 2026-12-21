@@ -25,6 +25,7 @@ class LlmConfig:
     temperature: float = 0.1
     timeout: float = 60.0
     enabled: bool = True
+    tool_loop: bool = False
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> "LlmConfig":
@@ -36,6 +37,7 @@ class LlmConfig:
             temperature=float(d.get("temperature", 0.1)),
             timeout=float(d.get("timeout", 60.0)),
             enabled=bool(d.get("enabled", True)),
+            tool_loop=bool(d.get("tool_loop", False)),
         )
 
     @property
@@ -52,7 +54,7 @@ class LlmClient:
         self.cfg = cfg
 
     def chat(self, messages: list[dict[str, Any]], *, tools: list[dict[str, Any]] | None = None,
-             max_tokens: int = 2048) -> dict[str, Any]:
+             max_tokens: int = 2048, timeout: float | None = None) -> dict[str, Any]:
         """Return the first choice message dict (OpenAI chat.completions shape)."""
         url = f"{self.cfg.base_url}/chat/completions"
         headers = {"Content-Type": "application/json"}
@@ -70,7 +72,8 @@ class LlmClient:
         host = (urlparse(url).hostname or "").lower()
         session.trust_env = host not in ("127.0.0.1", "localhost", "::1")
         try:
-            resp = session.post(url, headers=headers, json=payload, timeout=self.cfg.timeout)
+            resp = session.post(url, headers=headers, json=payload,
+                                timeout=timeout if timeout and timeout > 0 else self.cfg.timeout)
         except requests.RequestException as exc:
             raise LlmError(f"LLM request failed: {exc}") from exc
         if resp.status_code >= 400:
@@ -79,7 +82,10 @@ class LlmClient:
         choices = data.get("choices") or []
         if not choices:
             raise LlmError(f"LLM returned no choices: {str(data)[:500]}")
-        return choices[0].get("message", {})
+        msg = choices[0].get("message", {}) or {}
+        if msg.get("content") is None:
+            msg["content"] = ""
+        return msg
 
     def complete_json(self, system: str, user: str, *, max_tokens: int = 1024) -> dict[str, Any]:
         msg = self.chat([

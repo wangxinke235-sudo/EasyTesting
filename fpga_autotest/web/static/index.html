@@ -267,7 +267,11 @@
     <label>Base URL</label>
     <input type="text" id="llm-base-url" placeholder="http://host:8000/v1">
     <label>Model</label>
-    <input type="text" id="llm-model" placeholder="model-name">
+    <div style="display:flex;gap:6px">
+      <input type="text" id="llm-model" placeholder="model-name" list="llm-model-list" style="flex:1">
+      <button id="llm-discover" type="button">发现模型</button>
+    </div>
+    <datalist id="llm-model-list"></datalist>
     <label>API Key（可留空）</label>
     <input type="password" id="llm-api-key" placeholder="sk-...">
     <label>Temperature / Timeout(s)</label>
@@ -855,6 +859,19 @@ $("llm-settings-btn").addEventListener("click", async () => {
     $("llm-enabled").checked = st.configured || st.enabled !== false;
   } catch (e) {}
   $("llm-modal").classList.add("open");
+});
+$("llm-discover").addEventListener("click", async () => {
+  try {
+    const res = await api("/api/settings/llm/discover", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({base_url: $("llm-base-url").value.trim(),
+                            api_key: $("llm-api-key").value.trim()}),
+    });
+    const models = res.models || [];
+    $("llm-model-list").innerHTML = models.map(m => `<option value="${esc(m)}"></option>`).join("");
+    if (models.length && !$("llm-model").value) $("llm-model").value = models[0];
+    if (!models.length) alert("未发现可用模型");
+  } catch (e) { alert("模型发现失败：" + e.message); }
 });
 $("llm-cancel").addEventListener("click", () => $("llm-modal").classList.remove("open"));
 $("llm-save").addEventListener("click", async () => {

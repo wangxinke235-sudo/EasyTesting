@@ -68,10 +68,15 @@ class AgentRunner:
                 pass
 
     async def run(self, case_classes: list[Type[TestCase]]) -> dict[str, Any]:
+        llm_meta = None
+        if self.llm is not None and self.llm.cfg.usable:
+            # audit which model was used; never record credentials
+            llm_meta = {"model": self.llm.cfg.model, "tool_loop": self.llm.cfg.tool_loop}
         self.store.create_run(self.run_id, meta={
             "cases": [c.name for c in case_classes],
             "dut_id": self.config.dut_id,
             "knowledge": self.kb.summary() if self.kb else None,
+            "llm": llm_meta,
         })
         self.event("run_start", f"开始执行 {len(case_classes)} 个用例",
                    f"run_id={self.run_id}")

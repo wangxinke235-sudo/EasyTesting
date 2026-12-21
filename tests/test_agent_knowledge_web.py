@@ -206,7 +206,8 @@ async def test_llm_tool_loop_diagnosis(tmp_path: Path) -> None:
     t = threading.Thread(target=server.serve_forever, daemon=True)
     t.start()
     try:
-        client = LlmClient(LlmConfig(base_url=f"http://127.0.0.1:{port}/v1", model="fake-model"))
+        client = LlmClient(LlmConfig(base_url=f"http://127.0.0.1:{port}/v1", model="fake-model",
+                                     tool_loop=True))
         root = init_knowledge_dir(tmp_path / "kb")
         kb = KnowledgeBase.load(root)
         log = StepLogger(tmp_path / "d.log")
@@ -524,3 +525,26 @@ def test_interrupted_runs_marked_on_startup(tmp_path: Path) -> None:
     store2.close()
     assert count == 1
     assert run["status"] == "interrupted" and run["finished_at"]
+
+
+def test_discover_models_with_fake_endpoint(web_server) -> None:
+    base, service = web_server
+    s = requests.Session()
+    s.trust_env = False
+
+    class _Models(BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_GET(self):
+            d = json.dumps({"data": [{"id": "m1"}, {"id": "m2"}]}).encode()
+            self.send_response(200); self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(d))); self.end_headers(); self.wfile.write(d)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _Models)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True); t.start()
+    try:
+        r = s.post(f"{base}/api/settings/llm/discover",
+                   json={"base_url": f"http://127.0.0.1:{port}/v1"}, timeout=5).json()
+        assert r["models"] == ["m1", "m2"]
+    finally:
+        srv.shutdown(); srv.server_close()

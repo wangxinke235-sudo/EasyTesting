@@ -228,6 +228,39 @@ class AgentService:
         self.store.set_setting(key, allowed)
         return self.effective_llm_config(client_id)
 
+    def discover_llm_models(self, data: dict[str, Any],
+                            client_id: str | None = None) -> list[str]:
+        """Query an OpenAI-compatible /models endpoint using server-side credentials."""
+        import requests
+        from urllib.parse import urlparse
+        base = str(data.get("base_url") or "").strip().rstrip("/")
+        api_key = str(data.get("api_key") or "").strip()
+        if not base:
+            base = str(self.effective_llm_config(client_id).get("base_url", "")).rstrip("/")
+        if not api_key:
+            api_key = str(self.effective_llm_config(client_id).get("api_key", ""))
+        if not base:
+            raise ValueError("base_url required")
+        session = requests.Session()
+        host = (urlparse(base).hostname or "").lower()
+        session.trust_env = host not in ("127.0.0.1", "localhost", "::1")
+        headers = {}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        resp = session.get(f"{base}/models", headers=headers, timeout=15)
+        if resp.status_code >= 400:
+            raise ValueError(f"model discovery HTTP {resp.status_code}: {resp.text[:200]}")
+        payload = resp.json()
+        data_list = payload.get("data") if isinstance(payload, dict) else payload
+        models: list[str] = []
+        if isinstance(data_list, list):
+            for item in data_list:
+                if isinstance(item, dict) and item.get("id"):
+                    models.append(str(item["id"]))
+                elif isinstance(item, str):
+                    models.append(item)
+        return models
+
     def llm_status(self, client_id: str | None = None) -> dict[str, Any]:
         from ..agent.llm import LlmConfig
         cfg = LlmConfig.from_dict(self.effective_llm_config(client_id))
@@ -577,6 +610,16 @@ def _make_handler(service: AgentService):
                 rel = str(body.get("path", "")).strip()
                 ok = service.knowledge_delete(rel) if rel else False
                 self._send_json({"deleted": ok}, 200 if ok else 404)
+                return
+            if path == "/api/settings/llm/discover":
+                body = self._read_body()
+                cid = self._client_id()
+                try:
+                    models = service.discover_llm_models(body, cid)
+                except Exception as exc:  # noqa: BLE001
+                    self._send_json({"error": str(exc)}, 400)
+                    return
+                self._send_json({"models": models})
                 return
             if path == "/api/settings/llm":
                 body = self._read_body()

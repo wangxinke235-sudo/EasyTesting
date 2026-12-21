@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Type
 
@@ -20,7 +21,8 @@ from ..framework.knowledge import KnowledgeBase
 from .llm import LlmClient, LlmError
 from .tools import TOOL_SCHEMAS, AgentToolkit
 
-MAX_LLM_STEPS = 8
+MAX_LLM_STEPS = 4
+LLM_DIAGNOSIS_BUDGET_S = 75.0
 
 
 @dataclass
@@ -200,11 +202,12 @@ def _render_analysis(diag: Diagnosis) -> str:
 
 
 def _build_system_prompt(kb: KnowledgeBase | None) -> str:
-    kb_ctx = kb.prompt_context(max_chars=4000) if kb else "(no knowledge base)"
+    kb_ctx = kb.prompt_context(max_chars=1500) if kb else "(no knowledge base)"
     return (
         "你是 FPGA 低功耗固件自动化测试平台的失败诊断 Agent。\n"
         "目标：定位用例失败根因并给出可执行的修复/排查建议。\n"
         "只能使用只读探针命令（md/cur_freq/temp dumpall/ppu dfx/amu read/pmc_stat/thermal read/dpm scale）。\n"
+        "工具调用最多 1-2 次，不要重复调用同一工具；拿到足够信息就立刻输出最终 JSON 结论。\n"
         "先看失败检查点和用例步骤，再查知识库，再用探针验证，最后输出 JSON：\n"
         '{"root_cause": "...", "summary": "...", "hypotheses": [{"cause":"...","evidence":"...","suggestion":"...","confidence":"high|medium|low"}], "analysis": "..."}\n\n'
         f"项目知识库：\n{kb_ctx}\n"
@@ -234,10 +237,22 @@ async def llm_diagnosis(
         {"role": "system", "content": _build_system_prompt(kb)},
         {"role": "user", "content": user},
     ]
-    for _ in range(MAX_LLM_STEPS):
+    deadline = time.monotonic() + LLM_DIAGNOSIS_BUDGET_S
+    for step in range(MAX_LLM_STEPS):
+        remaining = deadline - time.monotonic()
+        if remaining <= 5:
+            break
+        # On the last allowed step force a conclusion instead of another tool call.
+        last_step = step == MAX_LLM_STEPS - 1
         if emit is not None:
-            emit("llm", "模型推理", "向 LLM 请求下一步动作/结论")
-        msg = client.chat(messages, tools=TOOL_SCHEMAS)
+            emit("llm", "模型推理", "向 LLM 请求下一步动作/结论" + ("（最后一步，要求直接给结论）" if last_step else ""))
+        use_tools = None if last_step else TOOL_SCHEMAS
+        if last_step:
+            messages.append({
+                "role": "user",
+                "content": "请基于已有信息直接输出最终诊断 JSON（root_cause/summary/hypotheses/analysis），不要再调用工具。",
+            })
+        msg = client.chat(messages, tools=use_tools, timeout=min(remaining, 120))
         tool_calls = msg.get("tool_calls") or []
         if not tool_calls:
             content = msg.get("content") or ""
@@ -264,6 +279,7 @@ async def llm_diagnosis(
             except json.JSONDecodeError:
                 args = {}
             output = await toolkit.call(name, args if isinstance(args, dict) else {})
+            output = output[:800]
             if emit is not None:
                 emit("tool_call", f"调用工具 {name}", f"参数 {json.dumps(args, ensure_ascii=False)[:200]}\n结果 {output[:300]}")
             messages.append({
@@ -271,7 +287,31 @@ async def llm_diagnosis(
                 "tool_call_id": tc.get("id", ""),
                 "content": output,
             })
-    raise LlmError(f"LLM diagnosis exceeded {MAX_LLM_STEPS} steps")
+    # Step budget exhausted: ask the model for a final JSON conclusion without tools.
+    if emit is not None:
+        emit("llm", "汇总诊断结论", "工具步数已用完，要求模型直接输出最终 JSON 结论")
+    messages.append({
+        "role": "user",
+        "content": "请基于以上所有工具结果直接输出最终诊断 JSON"
+                   "（root_cause/summary/hypotheses/analysis），不要再调用工具。",
+    })
+    remaining = max(5.0, deadline - time.monotonic())
+    final_msg = client.chat(messages, tools=None, timeout=remaining)
+    content = final_msg.get("content") or ""
+    diag.analysis = content
+    parsed = _parse_final(content)
+    diag.root_cause = str(parsed.get("root_cause") or parsed.get("cause") or "")
+    diag.summary = str(parsed.get("summary") or "")
+    for h in parsed.get("hypotheses", []) if isinstance(parsed.get("hypotheses"), list) else []:
+        if isinstance(h, dict):
+            diag.hypotheses.append(Hypothesis(
+                cause=str(h.get("cause", "")),
+                evidence=str(h.get("evidence", "")),
+                suggestion=str(h.get("suggestion", "")),
+                confidence=str(h.get("confidence", "medium")),
+            ))
+    diag.probes = list(toolkit.probe_log)
+    return diag
 
 
 def _parse_final(content: str) -> dict[str, Any]:
@@ -294,6 +334,66 @@ def _parse_final(content: str) -> dict[str, Any]:
         return {"analysis": content}
 
 
+async def single_shot_diagnosis(
+    result: CaseResult,
+    rule_diag: Diagnosis,
+    kb: KnowledgeBase | None,
+    client: LlmClient,
+    emit: EmitFn | None = None,
+) -> Diagnosis:
+    """One LLM call with the already-collected evidence; no tools (fast, reliable)."""
+    if emit is not None:
+        emit("llm", "模型推理", "单次调用模型基于证据给出根因结论")
+    failed = _failed_checks(result)
+    kb_ctx = kb.prompt_context(max_chars=1200) if kb else "(no knowledge base)"
+    evidence = {
+        "case": result.name,
+        "status": result.status,
+        "error": result.error,
+        "failed_checks": failed[:6],
+        "commands": _extract_commands(result.steps)[:8],
+        "recent_steps": [s for s in result.steps[-20:] if not s.startswith("    ")][:12],
+        "rule_hypotheses": [h.to_dict() for h in rule_diag.hypotheses[:4]],
+        "probes": rule_diag.probes[:3],
+        "knowledge_hits": rule_diag.knowledge_hits[:4],
+    }
+    system = (
+        "你是 FPGA 固件自动化测试的失败诊断助手。基于给定证据判断用例失败的根因，"
+        "只输出 JSON：{\"root_cause\": \"...\", \"summary\": \"...\", "
+        "\"hypotheses\": [{\"cause\":\"...\",\"evidence\":\"...\","
+        "\"suggestion\":\"...\",\"confidence\":\"high|medium|low\"}], \"analysis\": \"...\"}。"
+        "不要编造证据中没有的信息。用简体中文。"
+    )
+    user = json.dumps(evidence, ensure_ascii=False) + "\n\n知识库上下文：\n" + kb_ctx
+    msg = client.chat([
+        {"role": "system", "content": system},
+        {"role": "user", "content": user},
+    ], max_tokens=1500)
+    content = msg.get("content") or ""
+    parsed = _parse_final(content)
+    diag = Diagnosis(case_name=result.name, llm_used=True)
+    diag.root_cause = str(parsed.get("root_cause") or parsed.get("cause") or "")
+    diag.summary = str(parsed.get("summary") or "")
+    diag.analysis = str(parsed.get("analysis") or content)
+    for h in parsed.get("hypotheses", []) if isinstance(parsed.get("hypotheses"), list) else []:
+        if isinstance(h, dict):
+            diag.hypotheses.append(Hypothesis(
+                cause=str(h.get("cause", "")),
+                evidence=str(h.get("evidence", "")),
+                suggestion=str(h.get("suggestion", "")),
+                confidence=str(h.get("confidence", "medium")),
+            ))
+    diag.knowledge_hits = list(rule_diag.knowledge_hits)
+    diag.probes = list(rule_diag.probes)
+    if not diag.root_cause:
+        diag.root_cause = rule_diag.root_cause
+    if not diag.summary:
+        diag.summary = rule_diag.summary
+    if emit is not None:
+        emit("diagnosis_result", f"{result.name} AI 定位结论", diag.analysis[:1500])
+    return diag
+
+
 async def diagnose_case(
     result: CaseResult,
     ctx: TestContext,
@@ -307,7 +407,10 @@ async def diagnose_case(
     if llm is None or not llm.cfg.usable:
         return rule_diag
     try:
-        llm_diag = await llm_diagnosis(result, toolkit, kb, llm, emit)
+        if getattr(llm.cfg, "tool_loop", False):
+            llm_diag = await llm_diagnosis(result, toolkit, kb, llm, emit)
+        else:
+            llm_diag = await single_shot_diagnosis(result, rule_diag, kb, llm, emit)
     except LlmError as exc:
         rule_diag.llm_error = str(exc)
         return rule_diag
