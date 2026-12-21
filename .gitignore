@@ -5,3 +5,7 @@ __pycache__/
 runs/
 artifacts/
 *.egg-info/
+
+evals/evals.db*
+evals/workspaces/
+evals/runs/

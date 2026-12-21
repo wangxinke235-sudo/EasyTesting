@@ -36,6 +36,7 @@ from .framework.engine import TestEngine
 from .framework.firmware import FirmwareWorkflow
 from .framework.form import build_scripted_cases, load_form, render_plan
 from .framework.report import write_reports
+from .evaluation.cli import register_eval_subcommands
 from .sim.server import SimServer
 
 ALL_CASES: list[Type[IpuCase]] = [
@@ -146,6 +147,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_list = sub.add_parser("list", help="list test cases")
     p_list.set_defaults(func=_list)
+    register_eval_subcommands(sub)
 
     args = parser.parse_args(argv)
     return args.func(args)
