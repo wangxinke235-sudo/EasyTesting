@@ -6,7 +6,7 @@
 ## 启动
 
 ```bash
-.venv/bin/python -m fpga_autotest sim --port 2323
+uv run fpga-autotest sim --port 2323
 ```
 
 或由 `run --sim` / `sim.autostart=true` 自动启动并重定向 target 连接。

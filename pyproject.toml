@@ -1,7 +1,7 @@
 [project]
 name = "fpga-autotest"
 version = "0.1.0"
-description = "FPGA low-power firmware automated test platform (1650L_1920)"
+description = "Generic FPGA firmware automated test platform (build, flash, run, evaluate, diagnose)"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
@@ -18,6 +18,16 @@ dev = [
     "pytest>=8.3.0",
     "pytest-asyncio>=0.25.0",
 ]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["fpga_autotest"]
+
+[tool.uv]
+package = true
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

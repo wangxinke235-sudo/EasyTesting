@@ -5,10 +5,10 @@
 ## 命令
 
 ```bash
-.venv/bin/python -m fpga_autotest form examples/case_form_sample.md --list
-.venv/bin/python -m fpga_autotest form examples/case_form_sample.md \
+uv run fpga-autotest form examples/case_form_sample.md --list
+uv run fpga-autotest form examples/case_form_sample.md \
     --doc 模块说明.md --plan-out plan.md          # 生成 Markdown 验证方案
-.venv/bin/python -m fpga_autotest run --sim --form examples/case_form_sample.md
+uv run fpga-autotest run --sim --form examples/case_form_sample.md
 ```
 
 `form` 子命令参数：

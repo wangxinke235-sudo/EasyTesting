@@ -45,26 +45,31 @@ fpga_autotest/
 │   ├── cases/                    # 示例用例与注册表（可替换为具体项目用例）
 │   └── sim/                      # 本地固件模拟器（telnetlib3 server + 寄存器/内存模型）
 ├── tests/                        # 框架回归测试（pytest）
-└── pyproject.toml
+├── pyproject.toml                     # 项目与依赖声明
+└── uv.lock                            # uv 锁定依赖
 ```
 
-## 快速开始
+## 快速开始（uv 管理）
+
+项目使用 `uv` 管理依赖与虚拟环境（`pyproject.toml` + `uv.lock`）。
 
 ```bash
 cd fpga_autotest
-uv venv .venv && uv pip install --python .venv/bin/python -e . pytest pytest-asyncio
-.venv/bin/python -m fpga_autotest list                    # 列出用例
-.venv/bin/python -m fpga_autotest run --sim               # 模拟器上跑全部用例
-.venv/bin/python -m fpga_autotest run --sim --cases CASE_A CASE_B
-.venv/bin/python -m fpga_autotest run --sim --tag dfs     # 按标签筛选
-.venv/bin/python -m fpga_autotest sim --port 2323         # 单独启动模拟器
-.venv/bin/python -m fpga_autotest build                   # 构建固件（配置指定 defconfig）
-.venv/bin/python -m fpga_autotest eval run evals/smoke_suite.py --sim  # 评测套件
-.venv/bin/python -m fpga_autotest knowledge init knowledge/<project>   # 初始化本地知识库
-.venv/bin/python -m fpga_autotest agent run --sim --knowledge knowledge/<project>  # Agent 执行+定位
-.venv/bin/python -m fpga_autotest web --port 8080         # Web 工作台
-.venv/bin/python -m pytest -q                             # 框架回归
+uv sync
+uv run fpga-autotest list                    # 列出用例
+uv run fpga-autotest run --sim               # 模拟器上跑全部用例
+uv run fpga-autotest run --sim --cases CASE_A CASE_B
+uv run fpga-autotest run --sim --tag dfs     # 按标签筛选
+uv run fpga-autotest sim --port 2323         # 单独启动模拟器
+uv run fpga-autotest build                   # 构建固件（配置指定 defconfig）
+uv run fpga-autotest eval run evals/smoke_suite.py --sim  # 评测套件
+uv run fpga-autotest knowledge init knowledge/<project>   # 初始化本地知识库
+uv run fpga-autotest agent run --sim --knowledge knowledge/<project>  # Agent 执行+定位
+uv run fpga-autotest web --port 8080         # Web 工作台
+uv run pytest -q                             # 框架回归
 ```
+
+也可直接进入环境：`source .venv/bin/activate` 后使用 `fpga-autotest` 命令。
 
 运行产物位于 `runs/<run_id>/`：`run.log`、`report.json`、`report.md`、
 `<case>/result.json`、`<case>/targets/*.log`。

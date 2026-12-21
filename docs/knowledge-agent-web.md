@@ -8,10 +8,10 @@
 `knowledge/<project>/` 目录，**已在 `.gitignore` 中排除，不提交到 git**。
 
 ```bash
-.venv/bin/python -m fpga_autotest knowledge init knowledge/<project>
-.venv/bin/python -m fpga_autotest knowledge show --dir knowledge/<project>
-.venv/bin/python -m fpga_autotest knowledge search DPM --dir knowledge/<project>
-.venv/bin/python -m fpga_autotest knowledge resolve 'BASE_REG[0]+0x3300' --dir knowledge/<project>
+uv run fpga-autotest knowledge init knowledge/<project>
+uv run fpga-autotest knowledge show --dir knowledge/<project>
+uv run fpga-autotest knowledge search DPM --dir knowledge/<project>
+uv run fpga-autotest knowledge resolve 'BASE_REG[0]+0x3300' --dir knowledge/<project>
 ```
 
 目录结构：
@@ -37,10 +37,10 @@ knowledge/<project>/
 ## 2. Agent 执行与失败定位
 
 ```bash
-.venv/bin/python -m fpga_autotest agent run --sim --knowledge knowledge/<project>
-.venv/bin/python -m fpga_autotest agent run --sim --cases CASE_A CASE_B
-.venv/bin/python -m fpga_autotest agent runs
-.venv/bin/python -m fpga_autotest agent show [RUN_ID]
+uv run fpga-autotest agent run --sim --knowledge knowledge/<project>
+uv run fpga-autotest agent run --sim --cases CASE_A CASE_B
+uv run fpga-autotest agent runs
+uv run fpga-autotest agent show [RUN_ID]
 ```
 
 流程：
@@ -75,7 +75,7 @@ knowledge/<project>/
 ## 3. Web 工作台
 
 ```bash
-.venv/bin/python -m fpga_autotest web --port 8080 --knowledge knowledge/<project>
+uv run fpga-autotest web --port 8080 --knowledge knowledge/<project>
 # 浏览器打开 http://127.0.0.1:8080
 ```
 
