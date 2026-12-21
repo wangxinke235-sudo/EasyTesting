@@ -217,6 +217,17 @@ class AgentStore:
             self._execute("DELETE FROM chat_messages")
 
     # ---- settings -------------------------------------------------------
+    def mark_interrupted_runs(self, reason: str = "服务重启，运行中断") -> int:
+        """Runs that were still 'running' when the server stopped cannot resume."""
+        now = _now()
+        with self._lock, self._conn:
+            cur = self._execute(
+                "UPDATE agent_runs SET status='interrupted', finished_at=?, "
+                "final_analysis=COALESCE(final_analysis, ?) WHERE status='running'",
+                (now, reason),
+            )
+            return cur.rowcount
+
     def get_setting(self, key: str) -> Any | None:
         row = self._execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
         if row is None:
@@ -225,6 +236,10 @@ class AgentStore:
             return json.loads(row["value"])
         except json.JSONDecodeError:
             return row["value"]
+
+    def delete_setting(self, key: str) -> None:
+        with self._lock, self._conn:
+            self._execute("DELETE FROM settings WHERE key=?", (key,))
 
     def set_setting(self, key: str, value: Any) -> None:
         with self._lock, self._conn:

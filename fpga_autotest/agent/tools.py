@@ -149,6 +149,12 @@ class AgentToolkit:
             return f"source unavailable: {exc}"
 
     async def call(self, name: str, args: dict[str, Any]) -> str:
+        try:
+            return await self._call_inner(name, args)
+        except Exception as exc:  # noqa: BLE001 - tool errors go back to the model
+            return f"error: {type(exc).__name__}: {exc}"
+
+    async def _call_inner(self, name: str, args: dict[str, Any]) -> str:
         if name == "run_command":
             cmd = str(args.get("command", "")).strip()
             if not cmd:

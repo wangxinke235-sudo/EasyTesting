@@ -48,6 +48,7 @@ class AgentService:
         self.data_dir = Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.store = AgentStore(self.data_dir / "agent.db")
+        self.store.mark_interrupted_runs()
         if knowledge_dir:
             self.knowledge_dir = Path(knowledge_dir)
         else:
@@ -140,7 +141,7 @@ class AgentService:
         return True
 
     def start_run(self, case_names: list[str] | None = None, *,
-                  sim: bool | None = None) -> dict[str, Any]:
+                  sim: bool | None = None, client_id: str | None = None) -> dict[str, Any]:
         if self._registry is not None:
             all_cases, by_name = self._registry.cases, self._registry.by_name
         else:
@@ -158,7 +159,7 @@ class AgentService:
         # deep-copy config so simulator redirection does not leak between runs
         import copy
         cfg = copy.deepcopy(self.config)
-        cfg.llm = self.effective_llm_config()
+        cfg.llm = self.effective_llm_config(client_id)
         runner = make_agent_runner(cfg, store=self.store, run_id=run_id,
                                    knowledge_dir=self.knowledge_dir)
         with self._lock:
@@ -198,37 +199,54 @@ class AgentService:
                 tags.setdefault(str(tag), []).append(cls.name)
         return all_cases, by_name, tags
 
-    def effective_llm_config(self) -> dict[str, Any]:
-        """Runtime LLM settings (saved via web settings) override project config."""
-        saved = self.store.get_setting("llm") or {}
+    @staticmethod
+    def _llm_setting_key(client_id: str | None) -> str:
+        cid = (client_id or "").strip()
+        return f"llm:{cid}" if cid else "llm"
+
+    def effective_llm_config(self, client_id: str | None = None) -> dict[str, Any]:
+        """LLM settings precedence: client override > shared override > project config."""
         merged = dict(self.config.llm or {})
-        if isinstance(saved, dict):
-            merged.update({k: v for k, v in saved.items() if v not in (None, "")})
+        shared = self.store.get_setting("llm") or {}
+        if isinstance(shared, dict):
+            merged.update({k: v for k, v in shared.items() if v not in (None, "")})
+        if client_id:
+            own = self.store.get_setting(self._llm_setting_key(client_id)) or {}
+            if isinstance(own, dict):
+                merged.update({k: v for k, v in own.items() if v not in (None, "")})
         return merged
 
-    def save_llm_config(self, data: dict[str, Any]) -> dict[str, Any]:
+    def save_llm_config(self, data: dict[str, Any], client_id: str | None = None) -> dict[str, Any]:
         allowed = {k: data[k] for k in ("base_url", "model", "api_key", "temperature",
                                         "timeout", "enabled") if k in data}
-        self.store.set_setting("llm", allowed)
-        return self.effective_llm_config()
+        key = self._llm_setting_key(client_id)
+        existing = self.store.get_setting(key) or {}
+        if isinstance(existing, dict) and "api_key" not in allowed and allowed.get("enabled") is not False:
+            # keep previously saved key when the form leaves the api key blank
+            if existing.get("api_key"):
+                allowed["api_key"] = existing["api_key"]
+        self.store.set_setting(key, allowed)
+        return self.effective_llm_config(client_id)
 
-    def llm_status(self) -> dict[str, Any]:
+    def llm_status(self, client_id: str | None = None) -> dict[str, Any]:
         from ..agent.llm import LlmConfig
-        cfg = LlmConfig.from_dict(self.effective_llm_config())
+        cfg = LlmConfig.from_dict(self.effective_llm_config(client_id))
         return {
             "configured": cfg.usable,
             "base_url": cfg.base_url,
             "model": cfg.model,
             "enabled": cfg.enabled,
             "has_api_key": bool(cfg.api_key),
+            "scope": "client" if client_id and self.store.get_setting(self._llm_setting_key(client_id)) else "shared",
         }
 
-    def handle_chat(self, message: str, *, use_ai: bool = True) -> dict[str, Any]:
+    def handle_chat(self, message: str, *, use_ai: bool = True,
+                    client_id: str | None = None) -> dict[str, Any]:
         from ..agent.chat import classify_intent
         from ..agent.chat_agent import ChatToolbox, run_chat_agent
         from ..agent.llm import LlmClient, LlmConfig, LlmError
         all_cases, by_name, tags = self._case_index()
-        llm_cfg = LlmConfig.from_dict(self.effective_llm_config())
+        llm_cfg = LlmConfig.from_dict(self.effective_llm_config(client_id))
         llm = LlmClient(llm_cfg) if llm_cfg.usable else None
         user_msg = self.store.add_chat("user", message)
         if use_ai and llm is not None:
@@ -376,6 +394,10 @@ def _make_handler(service: AgentService):
             self.end_headers()
             self.wfile.write(body)
 
+        def _client_id(self) -> str | None:
+            cid = self.headers.get("X-Client-Id")
+            return cid.strip()[:64] if cid else None
+
         def _read_body(self) -> dict[str, Any]:
             length = int(self.headers.get("Content-Length") or 0)
             if length <= 0:
@@ -441,7 +463,7 @@ def _make_handler(service: AgentService):
                 self.wfile.write(body)
                 return
             if path == "/api/settings/llm":
-                self._send_json({"llm": service.llm_status()})
+                self._send_json({"llm": service.llm_status(self._client_id())})
                 return
             if path == "/api/chat":
                 self._send_json({"messages": service.store.chat_history()})
@@ -500,7 +522,7 @@ def _make_handler(service: AgentService):
                 if isinstance(cases, str):
                     cases = [c.strip() for c in cases.split(",") if c.strip()]
                 try:
-                    res = service.start_run(cases, sim=body.get("sim"))
+                    res = service.start_run(cases, sim=body.get("sim"), client_id=self._client_id())
                 except ValueError as exc:
                     self._send_json({"error": str(exc)}, 400)
                     return
@@ -558,8 +580,9 @@ def _make_handler(service: AgentService):
                 return
             if path == "/api/settings/llm":
                 body = self._read_body()
-                service.save_llm_config(body)
-                self._send_json({"ok": True, "llm": service.llm_status()})
+                cid = self._client_id()
+                service.save_llm_config(body, cid)
+                self._send_json({"ok": True, "llm": service.llm_status(cid)})
                 return
             if path == "/api/chat":
                 body = self._read_body()
@@ -567,7 +590,8 @@ def _make_handler(service: AgentService):
                 if not message:
                     self._send_json({"error": "missing message"}, 400)
                     return
-                res = service.handle_chat(message, use_ai=body.get("use_ai", True))
+                res = service.handle_chat(message, use_ai=body.get("use_ai", True),
+                                          client_id=self._client_id())
                 self._send_json(res)
                 return
             if path == "/api/chat/clear":

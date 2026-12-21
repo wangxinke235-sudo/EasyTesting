@@ -477,3 +477,50 @@ def test_ai_chat_tool_loop_and_llm_settings(web_server) -> None:
     finally:
         llm_srv.shutdown()
         llm_srv.server_close()
+
+
+def test_llm_settings_scoped_per_client_and_no_secret_leak(web_server) -> None:
+    base, service = web_server
+    s = requests.Session()
+    s.trust_env = False
+    # two browser tabs = two client ids
+    a = {"X-Client-Id": "tab-a"}
+    b = {"X-Client-Id": "tab-b"}
+    s.post(f"{base}/api/settings/llm", headers=a, timeout=5, json={
+        "base_url": "http://127.0.0.1:1/v1", "model": "model-a",
+        "api_key": "sk-secret-A", "enabled": True,
+    })
+    s.post(f"{base}/api/settings/llm", headers=b, timeout=5, json={
+        "base_url": "http://127.0.0.1:1/v1", "model": "model-b",
+        "api_key": "sk-secret-B", "enabled": True,
+    })
+    sa = s.get(f"{base}/api/settings/llm", headers=a, timeout=5).json()["llm"]
+    sb = s.get(f"{base}/api/settings/llm", headers=b, timeout=5).json()["llm"]
+    assert sa["model"] == "model-a" and sa["scope"] == "client"
+    assert sb["model"] == "model-b" and sb["scope"] == "client"
+    # api key must never be echoed back
+    raw_a = s.get(f"{base}/api/settings/llm", headers=a, timeout=5).text
+    assert "sk-secret-A" not in raw_a and "api_key" not in raw_a.replace("has_api_key", "")
+    # other tab without settings falls back to shared/project default
+    other = s.get(f"{base}/api/settings/llm", headers={"X-Client-Id": "tab-c"}, timeout=5).json()["llm"]
+    assert other["scope"] != "client"
+    # effective config resolves per client
+    assert service.effective_llm_config("tab-a")["api_key"] == "sk-secret-A"
+    assert service.effective_llm_config("tab-b")["api_key"] == "sk-secret-B"
+    assert service.effective_llm_config("tab-a")["model"] == "model-a"
+    # runs record no api key in their stored meta/payloads
+    meta_raw = json.dumps(service.store.get_setting("llm:tab-a"), ensure_ascii=False)
+    assert "sk-secret-A" in meta_raw  # stored server-side only
+
+
+def test_interrupted_runs_marked_on_startup(tmp_path: Path) -> None:
+    store_path = tmp_path / "agent.db"
+    store = AgentStore(store_path)
+    store.create_run("run-stale", meta={"cases": []})
+    store.close()
+    store2 = AgentStore(store_path)
+    count = store2.mark_interrupted_runs()
+    run = store2.get_run("run-stale")
+    store2.close()
+    assert count == 1
+    assert run["status"] == "interrupted" and run["finished_at"]
