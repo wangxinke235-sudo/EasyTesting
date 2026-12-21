@@ -465,6 +465,7 @@ function renderHeader() {
       <div class="k">进度</div><div>${done}/${total}（通过 ${passed}，失败 ${failed}） ${pct}%</div>
       <div class="k">设备</div><div>${esc((run.meta && run.meta.dut_id) || "-")}</div>
       <div class="k">知识库</div><div>${run.meta && run.meta.knowledge ? esc(run.meta.knowledge.project) + "（" + run.meta.knowledge.addresses + " 地址 / " + run.meta.knowledge.registers + " 寄存器）" : "未配置"}</div>
+      <div class="k">AI 诊断</div><div>${run.meta && run.meta.llm ? esc(run.meta.llm.model) + (run.meta.llm.tool_loop ? "（工具循环）" : "（单次推理）") : "未启用（规则 + 探针）"}</div>
     </div>
     <div style="margin-top:10px;height:6px;background:var(--surface-2)">
       <div style="height:6px;width:${pct}%;background:${failed ? "var(--err)" : "var(--accent)"}"></div>

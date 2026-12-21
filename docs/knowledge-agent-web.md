@@ -50,10 +50,13 @@ uv run fpga-autotest agent show [RUN_ID]
 2. 用例失败时运行诊断：
    - **规则 + 探针**（始终可用）：按错误签名分类（连接失败/超时/命令不存在/[ERR]/断言不匹配），
      检索知识库，执行只读探针，给出假设、证据、建议与置信度。
-   - **LLM 工具循环**（配置了 `llm` 时）：OpenAI-compatible `/chat/completions`，最多 8 步，
-     Agent 可调用只读工具 `run_command`（仅允许只读前缀）、`search_knowledge`、
-     `resolve_address`、`read_knowledge_doc`、`read_case_source`，最后输出结构化 JSON 结论。
-     LLM 不可用/调用失败时自动回退到规则诊断，不中断执行。
+   - **AI 诊断**（配置了 `llm` 时）：OpenAI-compatible `/chat/completions`。
+     默认 **单次推理**（`llm.tool_loop=false`）：把失败检查点、命令步骤、规则假设、探针与知识库命中
+     作为证据一次性交给模型，输出结构化 JSON（root_cause / summary / hypotheses / analysis），
+     耗时一次请求、稳定可靠；设置 `llm.tool_loop=true` 可启用**工具循环**（最多 4 步 + 墙钟预算 75s），
+     Agent 可调用只读工具 `run_command`（仅只读前缀）、`search_knowledge`、`resolve_address`、
+     `read_knowledge_doc`、`read_case_source`。
+     LLM 不可用/超时/调用失败时自动回退到规则诊断，不中断执行。
 3. 运行结束生成最终分析：通过数、每个失败用例的根因与建议。
 
 AI 接入点（`agent/llm.py` 为统一 OpenAI 兼容客户端）：
@@ -76,10 +79,15 @@ AI 接入点（`agent/llm.py` 为统一 OpenAI 兼容客户端）：
   "model": "<model-name>",
   "api_key": "",
   "temperature": 0.1,
-  "timeout": 60,
-  "enabled": true
+  "timeout": 180,
+  "enabled": true,
+  "tool_loop": false
 }
 ```
+
+Web 的“AI 设置”对话框中点击“发现模型”可调用 `POST /api/settings/llm/discover`
+（服务端代填 `base_url/api_key` 后请求 `{base_url}/models`）自动列出可用模型。
+运行记录 `meta.llm` 只保存模型名与诊断模式（工具循环/单次推理），不保存任何凭据。
 
 也可用 CLI 查看/设置当前生效配置：
 
@@ -137,6 +145,7 @@ API：
 | POST | `/api/chat` | 下发指令 `{"message"}`，返回回复与可选 `run_id` |
 | POST | `/api/chat/clear` | 清空对话历史 |
 | GET | `/api/settings/llm` | 查询 AI 配置状态（不回显 api_key） |
-| POST | `/api/settings/llm` | 保存 AI 配置（`base_url/model/api_key/temperature/timeout/enabled`） |
+| POST | `/api/settings/llm` | 保存 AI 配置（`base_url/model/api_key/temperature/timeout/enabled/tool_loop`） |
+| POST | `/api/settings/llm/discover` | 发现模型（请求 `{base_url}/models`，返回模型 ID 列表） |
 
 Web 数据默认在 `var/web/agent.db`（`--data-dir` 可改）。
