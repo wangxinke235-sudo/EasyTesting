@@ -398,3 +398,82 @@ def test_knowledge_file_crud_and_chat(web_server) -> None:
     assert any(m["role"] == "user" for m in hist) and any(m["role"] == "assistant" for m in hist)
     assert s.post(f"{base}/api/chat/clear", timeout=5).json()["ok"] is True
     assert s.get(f"{base}/api/chat", timeout=5).json()["messages"] == []
+
+
+class _FakeChatLlmHandler(BaseHTTPRequestHandler):
+    calls: list[dict] = []
+
+    def log_message(self, *args) -> None:
+        pass
+
+    def do_POST(self) -> None:
+        length = int(self.headers.get("Content-Length") or 0)
+        body = json.loads(self.rfile.read(length).decode("utf-8"))
+        type(self).calls.append(body)
+        has_tool = any(m.get("role") == "tool" for m in body.get("messages", []))
+        if not has_tool:
+            msg = {
+                "role": "assistant", "content": "",
+                "tool_calls": [{
+                    "id": "call_run", "type": "function",
+                    "function": {"name": "run_cases",
+                                 "arguments": json.dumps({"cases": ["LOCAL_STATUS"]})},
+                }],
+            }
+        else:
+            tool_text = next((m.get("content", "") for m in body["messages"]
+                              if m.get("role") == "tool"), "")
+            try:
+                run_id = json.loads(tool_text).get("run_id", "")
+            except Exception:
+                run_id = ""
+            msg = {"role": "assistant",
+                   "content": f"已启动运行 {run_id}，用例 LOCAL_STATUS 正在执行。"}
+        data = json.dumps({"choices": [{"message": msg}]}).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+def test_ai_chat_tool_loop_and_llm_settings(web_server) -> None:
+    base, service = web_server
+    s = requests.Session()
+    s.trust_env = False
+    # default: not configured
+    st = s.get(f"{base}/api/settings/llm", timeout=5).json()["llm"]
+    assert st["configured"] is False
+
+    _FakeChatLlmHandler.calls = []
+    llm_srv = ThreadingHTTPServer(("127.0.0.1", 0), _FakeChatLlmHandler)
+    port = llm_srv.server_address[1]
+    t = threading.Thread(target=llm_srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        saved = s.post(f"{base}/api/settings/llm", json={
+            "base_url": f"http://127.0.0.1:{port}/v1",
+            "model": "fake-chat-model", "enabled": True,
+        }, timeout=5).json()
+        assert saved["llm"]["configured"] is True
+        assert saved["llm"]["model"] == "fake-chat-model"
+
+        res = s.post(f"{base}/api/chat", json={"message": "帮我跑一下 LOCAL_STATUS"}, timeout=30).json()
+        assert res.get("ai_used") is True
+        assert res.get("run_id")
+        assert any(tc["tool"] == "run_cases" for tc in res.get("tool_calls", []))
+        assert "已启动运行" in res["reply"]["content"]
+        assert len(_FakeChatLlmHandler.calls) == 2
+
+        run_id = res["run_id"]
+        deadline = time.time() + 30
+        run = None
+        while time.time() < deadline:
+            run = s.get(f"{base}/api/agent/runs/{run_id}", timeout=5).json()["run"]
+            if run.get("finished_at"):
+                break
+            time.sleep(0.2)
+        assert run and run["verdict"] == "pass"
+    finally:
+        llm_srv.shutdown()
+        llm_srv.server_close()

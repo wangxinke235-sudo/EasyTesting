@@ -76,6 +76,22 @@
   .kb-editor { border: 1px solid var(--border); display: flex; flex-direction: column; }
   .kb-editor .bar { display: flex; gap: 8px; align-items: center; padding: 8px 10px; flex-wrap: wrap; }
   .kb-editor .path { font-family: var(--mono); font-size: 12px; color: var(--muted); flex: 1; }
+  .modal-mask {
+    position: fixed; inset: 0; background: rgba(0,0,0,.35); display: none;
+    align-items: center; justify-content: center; z-index: 50;
+  }
+  .modal-mask.open { display: flex; }
+  .modal {
+    background: var(--surface); border: 1px solid var(--border); width: 460px;
+    padding: 16px 18px; box-shadow: 0 8px 24px rgba(0,0,0,.18);
+  }
+  .modal h2 { margin: 0 0 10px; }
+  .modal label { display: block; font-size: 12px; color: var(--muted); margin: 8px 0 3px; }
+  .modal input[type=text], .modal input[type=password], .modal input[type=number] {
+    font: inherit; width: 100%; background: var(--bg); color: var(--fg);
+    border: 1px solid var(--border); padding: 6px 8px;
+  }
+  .modal .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px; }
   .kb-editor textarea {
     font-family: var(--mono); font-size: 12px; width: 100%; min-height: 460px;
     border: 0; border-top: 1px solid var(--border); padding: 10px;
@@ -232,7 +248,9 @@
 <aside id="chat-panel">
   <div class="chat-head">
     <h2>对话指令</h2>
+    <span class="pill partial" id="ai-pill">AI 未配置</span>
     <div class="spacer" style="flex:1"></div>
+    <button id="llm-settings-btn">AI 设置</button>
     <button id="chat-clear">清空</button>
   </div>
   <div id="chat-messages"></div>
@@ -241,6 +259,30 @@
     <button class="primary" type="submit" id="chat-send">发送</button>
   </form>
 </aside>
+
+<div class="modal-mask" id="llm-modal">
+  <div class="modal">
+    <h2>AI 模型设置（OpenAI 兼容）</h2>
+    <label>Base URL</label>
+    <input type="text" id="llm-base-url" placeholder="http://host:8000/v1">
+    <label>Model</label>
+    <input type="text" id="llm-model" placeholder="model-name">
+    <label>API Key（可留空）</label>
+    <input type="password" id="llm-api-key" placeholder="sk-...">
+    <label>Temperature / Timeout(s)</label>
+    <div style="display:flex;gap:8px">
+      <input type="number" id="llm-temperature" step="0.1" value="0.1" style="flex:1">
+      <input type="number" id="llm-timeout" value="60" style="flex:1">
+    </div>
+    <label style="display:flex;gap:6px;align-items:center;margin-top:10px">
+      <input type="checkbox" id="llm-enabled" checked> 启用 AI 对话
+    </label>
+    <div class="actions">
+      <button id="llm-cancel">取消</button>
+      <button class="primary" id="llm-save">保存</button>
+    </div>
+  </div>
+</div>
 
 <script>
 const state = {
@@ -772,6 +814,57 @@ $("chat-clear").addEventListener("click", async () => {
     renderChat();
   } catch (e) {}
 });
+
+// ---- AI (LLM) settings -----------------------------------------------------
+async function loadLlmStatus() {
+  try {
+    const res = await api("/api/settings/llm");
+    const st = res.llm || {};
+    const pill = $("ai-pill");
+    if (st.configured) {
+      pill.textContent = "AI 已启用";
+      pill.className = "pill pass";
+      pill.title = st.model + " @ " + st.base_url;
+    } else {
+      pill.textContent = "AI 未配置";
+      pill.className = "pill partial";
+      pill.title = "点击右侧 AI 设置配置 OpenAI 兼容模型";
+    }
+  } catch (e) {}
+}
+$("llm-settings-btn").addEventListener("click", async () => {
+  try {
+    const res = await api("/api/settings/llm");
+    const st = res.llm || {};
+    $("llm-base-url").value = st.base_url || "";
+    $("llm-model").value = st.model || "";
+    $("llm-api-key").value = "";
+    $("llm-enabled").checked = st.configured || st.enabled !== false;
+  } catch (e) {}
+  $("llm-modal").classList.add("open");
+});
+$("llm-cancel").addEventListener("click", () => $("llm-modal").classList.remove("open"));
+$("llm-save").addEventListener("click", async () => {
+  const body = {
+    base_url: $("llm-base-url").value.trim(),
+    model: $("llm-model").value.trim(),
+    enabled: $("llm-enabled").checked,
+    temperature: Number($("llm-temperature").value || 0.1),
+    timeout: Number($("llm-timeout").value || 60),
+  };
+  const key = $("llm-api-key").value.trim();
+  if (key) body.api_key = key;
+  try {
+    await api("/api/settings/llm", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(body),
+    });
+    $("llm-modal").classList.remove("open");
+    await loadLlmStatus();
+  } catch (e) { alert("保存失败：" + e.message); }
+});
+loadChat();
+loadLlmStatus();
 
 setInterval(() => { if (!state.es) loadRuns(); }, 5000);
 </script>

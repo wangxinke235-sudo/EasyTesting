@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -33,14 +34,27 @@ class AgentStore:
         self.database.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(self.database, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
-        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._lock = threading.RLock()
+        self._execute("PRAGMA journal_mode=WAL")
         self._migrate()
 
     def close(self) -> None:
         self._conn.close()
 
+    def _execute(self, sql: str, params: tuple = ()):
+        with self._lock:
+            return self._conn.execute(sql, params)
+
+    def _executemany(self, sql: str, rows):
+        with self._lock:
+            return self._conn.executemany(sql, rows)
+
+    def _exec_script(self, script: str):
+        with self._lock:
+            return self._conn.executescript(script)
+
     def _migrate(self) -> None:
-        self._conn.executescript(
+        self._exec_script(
             """
             CREATE TABLE IF NOT EXISTS agent_runs (
                 run_id TEXT PRIMARY KEY,
@@ -81,32 +95,36 @@ class AgentStore:
                 content TEXT NOT NULL,
                 run_id TEXT
             );
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
             """
         )
         # migrate older databases that predate per-case log capture
-        cols = {row[1] for row in self._conn.execute("PRAGMA table_info(agent_cases)")}
+        cols = {row[1] for row in self._execute("PRAGMA table_info(agent_cases)")}
         if "logs" not in cols:
-            self._conn.execute("ALTER TABLE agent_cases ADD COLUMN logs TEXT")
+            self._execute("ALTER TABLE agent_cases ADD COLUMN logs TEXT")
         self._conn.commit()
 
     # ---- runs -----------------------------------------------------------
     def create_run(self, run_id: str, meta: dict[str, Any] | None = None) -> None:
-        with self._conn:
-            self._conn.execute(
+        with self._lock, self._conn:
+            self._execute(
                 "INSERT INTO agent_runs(run_id, started_at, status, meta) VALUES (?, ?, 'running', ?)",
                 (run_id, _now(), _dumps(meta or {})),
             )
 
     def finish_run(self, run_id: str, status: str, verdict: str,
                    final_analysis: str) -> None:
-        with self._conn:
-            self._conn.execute(
+        with self._lock, self._conn:
+            self._execute(
                 "UPDATE agent_runs SET finished_at=?, status=?, verdict=?, final_analysis=? WHERE run_id=?",
                 (_now(), status, verdict, final_analysis, run_id),
             )
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:
-        row = self._conn.execute("SELECT * FROM agent_runs WHERE run_id=?", (run_id,)).fetchone()
+        row = self._execute("SELECT * FROM agent_runs WHERE run_id=?", (run_id,)).fetchone()
         if row is None:
             return None
         d = dict(row)
@@ -114,7 +132,7 @@ class AgentStore:
         return d
 
     def list_runs(self) -> list[dict[str, Any]]:
-        rows = self._conn.execute("SELECT * FROM agent_runs ORDER BY started_at DESC").fetchall()
+        rows = self._execute("SELECT * FROM agent_runs ORDER BY started_at DESC").fetchall()
         out = []
         for row in rows:
             d = dict(row)
@@ -128,8 +146,8 @@ class AgentStore:
                     checks: dict[str, Any] | None = None,
                     diagnosis: dict[str, Any] | None = None,
                     logs: list[dict[str, Any]] | None = None) -> None:
-        with self._conn:
-            self._conn.execute(
+        with self._lock, self._conn:
+            self._execute(
                 "INSERT INTO agent_cases(run_id, case_name, seq, status, duration_s, error, checks, diagnosis, logs) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(run_id, case_name) DO UPDATE SET status=excluded.status, "
@@ -141,7 +159,7 @@ class AgentStore:
             )
 
     def get_case_logs(self, run_id: str, case_name: str) -> list[dict[str, Any]] | None:
-        row = self._conn.execute(
+        row = self._execute(
             "SELECT logs FROM agent_cases WHERE run_id=? AND case_name=?", (run_id, case_name)
         ).fetchone()
         if row is None:
@@ -149,7 +167,7 @@ class AgentStore:
         return json.loads(row["logs"] or "[]")
 
     def get_cases(self, run_id: str) -> list[dict[str, Any]]:
-        rows = self._conn.execute(
+        rows = self._execute(
             "SELECT * FROM agent_cases WHERE run_id=? ORDER BY seq", (run_id,)
         ).fetchall()
         out = []
@@ -164,23 +182,23 @@ class AgentStore:
     # ---- events ---------------------------------------------------------
     def add_event(self, run_id: str, seq: int, kind: str, title: str,
                   detail: str = "", data: dict[str, Any] | None = None) -> None:
-        with self._conn:
-            self._conn.execute(
+        with self._lock, self._conn:
+            self._execute(
                 "INSERT INTO agent_events(run_id, seq, ts, kind, title, detail, data) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (run_id, seq, _now(), kind, title, detail, _dumps(data) if data is not None else None),
             )
 
     def next_seq(self, run_id: str) -> int:
-        row = self._conn.execute(
+        row = self._execute(
             "SELECT COALESCE(MAX(seq), 0) AS m FROM agent_events WHERE run_id=?", (run_id,)
         ).fetchone()
         return int(row["m"]) + 1
 
     # ---- chat -----------------------------------------------------------
     def add_chat(self, role: str, content: str, run_id: str | None = None) -> dict[str, Any]:
-        with self._conn:
-            cur = self._conn.execute(
+        with self._lock, self._conn:
+            cur = self._execute(
                 "INSERT INTO chat_messages(ts, role, content, run_id) VALUES (?, ?, ?, ?)",
                 (_now(), role, content, run_id),
             )
@@ -188,18 +206,36 @@ class AgentStore:
         return {"id": msg_id, "ts": _now(), "role": role, "content": content, "run_id": run_id}
 
     def chat_history(self, limit: int = 200) -> list[dict[str, Any]]:
-        rows = self._conn.execute(
+        rows = self._execute(
             "SELECT id, ts, role, content, run_id FROM chat_messages ORDER BY id DESC LIMIT ?",
             (limit,),
         ).fetchall()
         return [dict(r) for r in reversed(rows)]
 
     def clear_chat(self) -> None:
-        with self._conn:
-            self._conn.execute("DELETE FROM chat_messages")
+        with self._lock, self._conn:
+            self._execute("DELETE FROM chat_messages")
+
+    # ---- settings -------------------------------------------------------
+    def get_setting(self, key: str) -> Any | None:
+        row = self._execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        if row is None:
+            return None
+        try:
+            return json.loads(row["value"])
+        except json.JSONDecodeError:
+            return row["value"]
+
+    def set_setting(self, key: str, value: Any) -> None:
+        with self._lock, self._conn:
+            self._execute(
+                "INSERT INTO settings(key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, json.dumps(value, ensure_ascii=False)),
+            )
 
     def get_events(self, run_id: str) -> list[dict[str, Any]]:
-        rows = self._conn.execute(
+        rows = self._execute(
             "SELECT * FROM agent_events WHERE run_id=? ORDER BY seq", (run_id,)
         ).fetchall()
         out = []

@@ -56,6 +56,12 @@ uv run fpga-autotest agent show [RUN_ID]
      LLM 不可用/调用失败时自动回退到规则诊断，不中断执行。
 3. 运行结束生成最终分析：通过数、每个失败用例的根因与建议。
 
+AI 接入点（`agent/llm.py` 为统一 OpenAI 兼容客户端）：
+
+- **失败诊断**（`agent/diagnose.py`）：LLM 工具循环，工具为只读探针 `run_command`、`search_knowledge`、`resolve_address`、`read_knowledge_doc`、`read_case_source`；
+- **Web 对话**（`agent/chat_agent.py`）：LLM 工具循环，工具可真正启动运行/查询状态/诊断/查知识库；
+- 两处都支持无 LLM 回退（规则 + 探针 / 规则指令）。
+
 配置（`configs/*.json`）：
 
 ```json
@@ -88,7 +94,10 @@ uv run fpga-autotest web --port 8080 --knowledge workspace/projects/<project>/kn
 - **执行与定位时间线**：按序号展示所有事件（含探针、知识库检索、LLM 工具调用）
 - **侧栏操作**：勾选用例、选择模拟器/真实目标、启动运行、取消运行、知识库检索
 - **知识库预览**（中间“知识库预览”页签）：文件列表（`project.yaml`/`address_map.yaml`/`registers.yaml`/`testpoints.yaml`/`docs/*.md`），点击预览内容、编辑保存、新建、删除、下载、上传文件
-- **对话指令**（右侧栏）：用自然语言下发命令，支持“运行全部用例 / 运行 <CASE_ID> / 运行 <标签> 用例”“定位 <CASE_ID> / 分析上次失败”“上次运行状态”“查知识库 <关键字>”“帮助”；触发运行后自动切换并实时跟踪该运行。指令先走规则匹配，配置了 `llm` 时未命中可回退 LLM 意图解析
+- **对话指令**（右侧栏，类 fe2 AI Agent）：
+  - 配置 OpenAI 兼容模型后（“AI 设置”对话框填写 Base URL / Model / API Key / Temperature / Timeout，可运行时保存到 `agent.db` 的 `settings` 表，覆盖项目 `config.json` 的 `llm`），对话由 LLM 工具循环处理：模型可调用 `list_cases`、`run_cases`、`get_run_status`、`diagnose_cases`、`search_knowledge`、`list_knowledge_files`、`read_knowledge_file`，最多 8 步，最终用中文回答；
+  - 未配置 AI 或 LLM 调用失败时自动回退到规则指令（运行/定位/状态/知识库/帮助），保证离线可用；
+  - 触发运行后自动切换并实时跟踪该运行
 
 API：
 
@@ -113,5 +122,7 @@ API：
 | GET | `/api/chat` | 对话历史 |
 | POST | `/api/chat` | 下发指令 `{"message"}`，返回回复与可选 `run_id` |
 | POST | `/api/chat/clear` | 清空对话历史 |
+| GET | `/api/settings/llm` | 查询 AI 配置状态（不回显 api_key） |
+| POST | `/api/settings/llm` | 保存 AI 配置（`base_url/model/api_key/temperature/timeout/enabled`） |
 
 Web 数据默认在 `var/web/agent.db`（`--data-dir` 可改）。

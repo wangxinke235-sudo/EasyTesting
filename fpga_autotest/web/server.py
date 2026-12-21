@@ -197,14 +197,64 @@ class AgentService:
                 tags.setdefault(str(tag), []).append(cls.name)
         return all_cases, by_name, tags
 
-    def handle_chat(self, message: str) -> dict[str, Any]:
+    def effective_llm_config(self) -> dict[str, Any]:
+        """Runtime LLM settings (saved via web settings) override project config."""
+        saved = self.store.get_setting("llm") or {}
+        merged = dict(self.config.llm or {})
+        if isinstance(saved, dict):
+            merged.update({k: v for k, v in saved.items() if v not in (None, "")})
+        return merged
+
+    def save_llm_config(self, data: dict[str, Any]) -> dict[str, Any]:
+        allowed = {k: data[k] for k in ("base_url", "model", "api_key", "temperature",
+                                        "timeout", "enabled") if k in data}
+        self.store.set_setting("llm", allowed)
+        return self.effective_llm_config()
+
+    def llm_status(self) -> dict[str, Any]:
+        from ..agent.llm import LlmConfig
+        cfg = LlmConfig.from_dict(self.effective_llm_config())
+        return {
+            "configured": cfg.usable,
+            "base_url": cfg.base_url,
+            "model": cfg.model,
+            "enabled": cfg.enabled,
+            "has_api_key": bool(cfg.api_key),
+        }
+
+    def handle_chat(self, message: str, *, use_ai: bool = True) -> dict[str, Any]:
         from ..agent.chat import classify_intent
-        from ..agent.llm import LlmClient, LlmConfig
+        from ..agent.chat_agent import ChatToolbox, run_chat_agent
+        from ..agent.llm import LlmClient, LlmConfig, LlmError
         all_cases, by_name, tags = self._case_index()
-        llm_cfg = LlmConfig.from_dict(self.config.llm)
+        llm_cfg = LlmConfig.from_dict(self.effective_llm_config())
         llm = LlmClient(llm_cfg) if llm_cfg.usable else None
-        intent = classify_intent(message, list(by_name), tags, llm)
         user_msg = self.store.add_chat("user", message)
+        if use_ai and llm is not None:
+            history = [m for m in self.store.chat_history(limit=24) if m["id"] != user_msg["id"]]
+            try:
+                result = run_chat_agent(message, history, ChatToolbox(self), llm)
+            except LlmError as exc:
+                fallback = self._rule_chat(message, user_msg, by_name, tags)
+                fallback["reply"]["content"] += f"\n（AI 调用失败，已使用规则指令：{exc}）"
+                fallback["ai_error"] = str(exc)
+                return fallback
+            extra: dict[str, Any] = {
+                "intent": "ai",
+                "ai_used": True,
+                "tool_calls": result.tool_calls,
+            }
+            if result.run_id:
+                extra["run_id"] = result.run_id
+            reply_msg = self.store.add_chat("assistant", result.reply, result.run_id)
+            return {"message": user_msg, "reply": reply_msg, **extra}
+        return self._rule_chat(message, user_msg, by_name, tags, llm)
+
+    def _rule_chat(self, message: str, user_msg: dict[str, Any],
+                   by_name: dict[str, Any], tags: dict[str, list[str]],
+                   llm: Any = None) -> dict[str, Any]:
+        from ..agent.chat import classify_intent
+        intent = classify_intent(message, list(by_name), tags, llm)
         reply = intent.reply
         extra: dict[str, Any] = {"intent": intent.action}
         if intent.action == "run":
@@ -389,6 +439,9 @@ def _make_handler(service: AgentService):
                 self.end_headers()
                 self.wfile.write(body)
                 return
+            if path == "/api/settings/llm":
+                self._send_json({"llm": service.llm_status()})
+                return
             if path == "/api/chat":
                 self._send_json({"messages": service.store.chat_history()})
                 return
@@ -502,13 +555,18 @@ def _make_handler(service: AgentService):
                 ok = service.knowledge_delete(rel) if rel else False
                 self._send_json({"deleted": ok}, 200 if ok else 404)
                 return
+            if path == "/api/settings/llm":
+                body = self._read_body()
+                service.save_llm_config(body)
+                self._send_json({"ok": True, "llm": service.llm_status()})
+                return
             if path == "/api/chat":
                 body = self._read_body()
                 message = str(body.get("message", "")).strip()
                 if not message:
                     self._send_json({"error": "missing message"}, 400)
                     return
-                res = service.handle_chat(message)
+                res = service.handle_chat(message, use_ai=body.get("use_ai", True))
                 self._send_json(res)
                 return
             if path == "/api/chat/clear":
