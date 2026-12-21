@@ -31,11 +31,11 @@
 
 ```bash
 # 列出套件内任务
-uv run fpga-autotest eval list --suite evals/smoke_suite.py
+uv run fpga-autotest eval list --suite workspace/projects/<project>/evals/smoke_suite.py
 # 在模拟器上运行（默认写入 evals/ 目录）
-uv run fpga-autotest eval run evals/smoke_suite.py --sim
+uv run fpga-autotest eval run workspace/projects/<project>/evals/smoke_suite.py --sim
 # 覆盖迭代次数、指定输出目录、允许失败
-uv run fpga-autotest eval run evals/smoke_suite.py --sim --iterations 3 --dir /tmp/evals
+uv run fpga-autotest eval run workspace/projects/<project>/evals/smoke_suite.py --sim --iterations 3 --dir /tmp/evals
 # 回看历史运行
 uv run fpga-autotest eval summarize --dir /tmp/evals [RUN_ID] [--report]
 ```
@@ -43,13 +43,14 @@ uv run fpga-autotest eval summarize --dir /tmp/evals [RUN_ID] [--report]
 ## 编写套件
 
 ```python
-# evals/my_suite.py
-from fpga_autotest.cases.registry import CASE_BY_NAME
+# workspace/projects/<project>/evals/my_suite.py
+from fpga_autotest.framework.project import load_project
 from fpga_autotest.evaluation import CaseTask, Suite
 
+_reg = load_project().load_cases()
 suite = Suite(
     name="my_suite",
-    tasks=[CaseTask(CASE_BY_NAME["MY_CASE_001"], iterations=3)],
+    tasks=[CaseTask(_reg.by_name["MY_CASE_001"], iterations=3)],
 )
 ```
 

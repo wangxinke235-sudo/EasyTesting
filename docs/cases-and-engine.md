@@ -2,20 +2,20 @@
 
 ## 用例组织
 
-用例位于 `fpga_autotest/cases/`，`cases/registry.py` 汇总 `ALL_CASES`。
-框架自带一组示例用例（`cases/dfs.py`、`cases/temp.py` 等），用于模拟器回归验证；
-具体项目的用例可以在同一目录新增或替换，并在 `ALL_CASES` 中注册。
+用例不在框架仓库中维护，而是放在未跟踪的项目工作区 `workspace/projects/<name>/cases/*.py`。
+`cases/registry.py` 在启动时扫描该目录自动发现并注册 `TestCase` 子类（`name` 非空、且非基类）。
+新增用例只需在项目 `cases/` 下加一个 `.py` 文件，无需修改框架代码。
 
 每个用例记录结构化检查点（expected/actual/detail），报告含环境信息、结果表和逐检查点明细。
 
 ## 编写新用例
 
-继承 `fpga_autotest.cases.base.IpuCase`：
+继承 `fpga_autotest.cases.base.ShellCase`（旧别名 `IpuCase` 仍可用）：
 
 ```python
-from .base import IpuCase
+from fpga_autotest.cases.base import ShellCase
 
-class MyCase(IpuCase):
+class MyCase(ShellCase):
     name = "MY_CASE_001"
     title = "示例用例"
     tags = ("my",)
@@ -29,7 +29,7 @@ class MyCase(IpuCase):
 - `self.cmd(command, timeout=..., expect_err=...)`：发送命令并返回过滤掉回显/提示符后的响应行
 - `self.check(name, passed, expected=..., actual=..., detail=...)`：记录检查点
 - 用例通过条件：无失败检查点、无异常逃逸、未超时
-- 在 `cases/registry.py` 的 `ALL_CASES` 中注册
+- 放进当前项目 `workspace/projects/<name>/cases/my_case.py` 即自动注册
 
 ## 执行引擎选项
 

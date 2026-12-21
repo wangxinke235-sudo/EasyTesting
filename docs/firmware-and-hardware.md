@@ -30,14 +30,14 @@
 
 ## 指向真实硬件
 
-复制 `configs/local.json` 为 `configs/hw.json`，修改：
+编辑项目工作区里的 `workspace/projects/<project>/config.json`（或另建一份配置并用 `--config` 指定）：
 
 - `targets.<name>.conn.host/port`
 - `idle_resp`（同目标固件提示符）
 - `send_chunk_size`（串口通常 4~8）、`send_chunk_delay`
 - `sim.autostart=false`
 
-然后 `uv run fpga-autotest run --config configs/hw.json`。
+然后 `uv run fpga-autotest run --config <your-config.json>`。
 
 真实硬件烧写需在配置中补齐：
 
@@ -53,4 +53,4 @@
 }
 ```
 
-具体硬件的地址、寄存器与加载方式记录在本地知识库 `knowledge/<project>/`，不写入框架文档。
+具体硬件的地址、寄存器与加载方式记录在本地知识库 `workspace/projects/<project>/knowledge/`，不写入框架文档。

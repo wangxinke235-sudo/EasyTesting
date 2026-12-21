@@ -25,7 +25,7 @@ from urllib.parse import parse_qs, urlparse
 
 from ..agent.runner import AgentRunner, make_agent_runner
 from ..agent.store import AgentStore, new_agent_run_id
-from ..cases.registry import ALL_CASES, CASE_BY_NAME
+from ..cases import registry as case_registry
 from ..framework.config import PlatformConfig
 from ..framework.knowledge import KnowledgeBase, DEFAULT_KNOWLEDGE_DIR
 from ..framework.runtime_env import prepare_sim
@@ -37,12 +37,21 @@ class AgentService:
     """Owns the agent database and active background runs."""
 
     def __init__(self, config: PlatformConfig, *, data_dir: Path,
-                 knowledge_dir: Path | None = None) -> None:
+                 knowledge_dir: Path | None = None, registry: Any = None) -> None:
         self.config = config
+        self._registry = registry
         self.data_dir = Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.store = AgentStore(self.data_dir / "agent.db")
-        self.knowledge_dir = Path(knowledge_dir) if knowledge_dir else DEFAULT_KNOWLEDGE_DIR
+        if knowledge_dir:
+            self.knowledge_dir = Path(knowledge_dir)
+        else:
+            try:
+                from ..framework.project import load_project
+                kd = load_project().knowledge_dir
+                self.knowledge_dir = kd if kd.is_dir() else DEFAULT_KNOWLEDGE_DIR
+            except FileNotFoundError:
+                self.knowledge_dir = DEFAULT_KNOWLEDGE_DIR
         self._runners: dict[str, AgentRunner] = {}
         self._threads: dict[str, threading.Thread] = {}
         self._lock = threading.Lock()
@@ -61,13 +70,18 @@ class AgentService:
 
     def start_run(self, case_names: list[str] | None = None, *,
                   sim: bool | None = None) -> dict[str, Any]:
+        if self._registry is not None:
+            all_cases, by_name = self._registry.cases, self._registry.by_name
+        else:
+            case_registry.reload_registry()
+            all_cases, by_name = case_registry.ALL_CASES, case_registry.CASE_BY_NAME
         if case_names:
-            unknown = [n for n in case_names if n not in CASE_BY_NAME]
+            unknown = [n for n in case_names if n not in by_name]
             if unknown:
                 raise ValueError(f"unknown cases: {unknown}")
-            cases = [CASE_BY_NAME[n] for n in case_names]
+            cases = [by_name[n] for n in case_names]
         else:
-            cases = list(ALL_CASES)
+            cases = list(all_cases)
         run_id = new_agent_run_id()
 
         # deep-copy config so simulator redirection does not leak between runs
@@ -158,10 +172,15 @@ def _make_handler(service: AgentService):
                 self._send_json({"ok": True, "dut_id": service.config.dut_id})
                 return
             if path == "/api/cases":
+                if service._registry is not None:
+                    all_cases = service._registry.cases
+                else:
+                    case_registry.reload_registry()
+                    all_cases = case_registry.ALL_CASES
                 self._send_json([
                     {"name": c.name, "title": c.title, "tags": list(c.tags),
                      "description": getattr(c, "description", "")}
-                    for c in ALL_CASES
+                    for c in all_cases
                 ])
                 return
             if path == "/api/knowledge/summary":

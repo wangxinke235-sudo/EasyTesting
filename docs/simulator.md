@@ -26,7 +26,7 @@ uv run fpga-autotest sim --port 2323
 地址映射由 `SimState`（`fpga_autotest/sim/state.py`）与本地知识库共同描述：
 
 - 核数、基址、stride、外设块均由配置/模型定义
-- 项目相关的地址符号、寄存器定义、位域说明放在 `knowledge/<project>/`
+- 项目相关的地址符号、寄存器定义、位域说明放在 `workspace/projects/<project>/knowledge/`
 - 模拟器只实现被测命令所需的最小寄存器/内存行为
 
 ## 模拟器特有命令
@@ -40,5 +40,5 @@ uv run fpga-autotest sim --port 2323
 ## 已知固件行为
 
 用例应断言固件的真实行为（含已知缺陷/空实现），而不是理想行为。项目相关的已知行为记录在
-本地知识库 `knowledge/<project>/docs/` 中，由 Agent 诊断时检索；用例按实际情况校验并在
+本地知识库 `workspace/projects/<project>/knowledge/docs/` 中，由 Agent 诊断时检索；用例按实际情况校验并在
 检查点 `detail` 中注明。

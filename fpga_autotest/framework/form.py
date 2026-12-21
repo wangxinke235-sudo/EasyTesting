@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Type
 
-from ..cases.base import IpuCase
+from ..cases.base import ShellCase as IpuCase
 
 
 @dataclass

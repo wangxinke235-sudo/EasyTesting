@@ -4,20 +4,20 @@
 
 ## 1. 本地知识库（不进 git）
 
-不同项目有不同的芯片架构、地址映射表、寄存器定义、测试点与模块文档。这些内容放在本地
-`knowledge/<project>/` 目录，**已在 `.gitignore` 中排除，不提交到 git**。
+不同项目有不同的芯片架构、地址映射表、寄存器定义、测试点与模块文档。这些内容放在未跟踪的
+项目工作区 `workspace/projects/<project>/knowledge/`（`workspace/` 已在 `.gitignore` 中排除）。
 
 ```bash
-uv run fpga-autotest knowledge init knowledge/<project>
-uv run fpga-autotest knowledge show --dir knowledge/<project>
-uv run fpga-autotest knowledge search DPM --dir knowledge/<project>
-uv run fpga-autotest knowledge resolve 'BASE_REG[0]+0x3300' --dir knowledge/<project>
+uv run fpga-autotest project init <project>     # 创建项目工作区（含 knowledge/ 骨架）
+uv run fpga-autotest knowledge show             # 查看当前项目知识库
+uv run fpga-autotest knowledge search DPM       # 检索当前项目知识库
+uv run fpga-autotest knowledge resolve 'BASE_REG[0]+0x3300'
 ```
 
 目录结构：
 
 ```
-knowledge/<project>/
+workspace/projects/<project>/knowledge/
 ├── project.yaml        # 芯片架构、核数、产品、说明
 ├── address_map.yaml    # 命名地址块：name/base/stride/count/aliases/description
 ├── registers.yaml      # 寄存器：name/base/offset/access/description/fields/aliases
@@ -37,7 +37,7 @@ knowledge/<project>/
 ## 2. Agent 执行与失败定位
 
 ```bash
-uv run fpga-autotest agent run --sim --knowledge knowledge/<project>
+uv run fpga-autotest agent run --sim
 uv run fpga-autotest agent run --sim --cases CASE_A CASE_B
 uv run fpga-autotest agent runs
 uv run fpga-autotest agent show [RUN_ID]
@@ -75,7 +75,7 @@ uv run fpga-autotest agent show [RUN_ID]
 ## 3. Web 工作台
 
 ```bash
-uv run fpga-autotest web --port 8080 --knowledge knowledge/<project>
+uv run fpga-autotest web --port 8080 --knowledge workspace/projects/<project>/knowledge
 # 浏览器打开 http://127.0.0.1:8080
 ```
 

@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 from typing import Type
 
+from .cases import registry as case_registry
 from .cases.registry import ALL_CASES, CASE_BY_NAME
 from .framework.config import PlatformConfig
 from .framework.engine import TestEngine
@@ -28,7 +29,23 @@ from .sim.server import SimServer
 
 
 def _load_config(path: str | None) -> tuple[PlatformConfig, Path]:
-    cfg_path = Path(path) if path else Path(__file__).resolve().parents[1] / "configs" / "local.json"
+    if path:
+        cfg_path = Path(path)
+    else:
+        try:
+            from .framework.project import load_project
+            project = load_project()
+            case_registry.reload_registry(project.name)
+            cfg_path = project.config_path or (Path(__file__).resolve().parents[1] / "configs" / "local.json")
+        except FileNotFoundError:
+            cfg_path = Path(__file__).resolve().parents[1] / "configs" / "local.json"
+    if not cfg_path.is_file() and not path:
+        from .framework.project import default_config, load_project
+        try:
+            project = load_project()
+            return default_config(project), Path.cwd()
+        except FileNotFoundError:
+            pass
     return PlatformConfig.load(cfg_path), cfg_path.parent
 
 
@@ -163,6 +180,19 @@ def main(argv: list[str] | None = None) -> int:
     p_agent_show.add_argument("--out", default=None)
     p_agent_show.set_defaults(func=_agent_show)
 
+    p_proj = sub.add_parser("project", help="manage untracked project workspaces")
+    proj_sub = p_proj.add_subparsers(dest="project_command", required=True)
+    p_proj_init = proj_sub.add_parser("init", help="create a project skeleton under workspace/projects/<name>")
+    p_proj_init.add_argument("name")
+    p_proj_init.add_argument("--force", action="store_true")
+    p_proj_init.add_argument("--no-activate", action="store_true")
+    p_proj_init.set_defaults(func=_project_init)
+    p_proj_list = proj_sub.add_parser("list", help="list projects in the workspace")
+    p_proj_list.set_defaults(func=_project_list)
+    p_proj_show = proj_sub.add_parser("show", help="show active project details")
+    p_proj_show.add_argument("name", nargs="?", default=None)
+    p_proj_show.set_defaults(func=_project_show)
+
     p_web = sub.add_parser("web", help="start the web workbench")
     p_web.add_argument("--config", default=None)
     p_web.add_argument("--host", default="127.0.0.1")
@@ -176,6 +206,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _list(args: argparse.Namespace) -> int:
+    case_registry.reload_registry()
     for c in ALL_CASES:
         print(f"{c.name:22s} [{','.join(c.tags)}] {c.title}")
     return 0
@@ -280,8 +311,16 @@ async def _agent_run(args: argparse.Namespace) -> int:
     out_dir = Path(args.out) if args.out else Path("var") / "agent"
     store = AgentStore(out_dir / "agent.db")
     run_id = args.run_id or new_agent_run_id()
+    knowledge_dir = args.knowledge
+    if not knowledge_dir:
+        try:
+            from .framework.project import load_project
+            kd = load_project().knowledge_dir
+            knowledge_dir = kd if kd.is_dir() else None
+        except FileNotFoundError:
+            knowledge_dir = None
     runner = make_agent_runner(cfg, store=store, run_id=run_id,
-                               knowledge_dir=args.knowledge)
+                               knowledge_dir=knowledge_dir)
     sim = await prepare_sim(cfg, force_sim=args.sim)
     try:
         result = await runner.run(cases)
@@ -347,6 +386,53 @@ def _agent_show(args: argparse.Namespace) -> int:
                 print(f"  #{ev['seq']:02d} [{ev['kind']}] {ev['title']}")
     finally:
         store.close()
+    return 0
+
+
+def _project_init(args: argparse.Namespace) -> int:
+    from .framework.project import init_project, workspace_root
+    try:
+        pdir = init_project(args.name, set_active=not args.no_activate, force=args.force)
+    except FileExistsError as exc:
+        print(exc)
+        return 1
+    print(f"Project created: {pdir}")
+    print(f"Workspace root: {workspace_root()} (gitignored)")
+    return 0
+
+
+def _project_list(args: argparse.Namespace) -> int:
+    from .framework.project import active_project_name, workspace_root
+    ws = workspace_root()
+    projects = ws / "projects"
+    if not projects.is_dir():
+        print(f"No projects under {ws}")
+        return 0
+    try:
+        active = active_project_name(ws)
+    except FileNotFoundError:
+        active = ""
+    for pdir in sorted(p for p in projects.iterdir() if p.is_dir()):
+        mark = "*" if pdir.name == active else " "
+        cases_dir = pdir / "cases"
+        n = len(list(cases_dir.glob("*.py"))) if cases_dir.is_dir() else 0
+        has_kb = (pdir / "knowledge").is_dir()
+        print(f"{mark} {pdir.name:24s} cases_modules={n} knowledge={'yes' if has_kb else 'no'}")
+    return 0
+
+
+def _project_show(args: argparse.Namespace) -> int:
+    from .framework.project import load_project
+    project = load_project(args.name)
+    reg = project.load_cases()
+    kb = project.knowledge()
+    print(f"name:       {project.name}")
+    print(f"root:       {project.root}")
+    print(f"config:     {project.config_path or '(default)'}")
+    print(f"cases:      {len(reg.cases)}")
+    for c in reg.cases:
+        print(f"  - {c.name:22s} [{','.join(c.tags)}] {c.title}")
+    print(f"knowledge:  {kb.summary() if kb else 'none'}")
     return 0
 
 

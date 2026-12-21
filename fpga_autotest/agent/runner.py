@@ -148,7 +148,9 @@ class AgentRunner:
                                result.error, result.checks, diagnosis_dict)
 
     async def _diagnose(self, cls: Type[TestCase], result: Any, name: str) -> dict[str, Any]:
-        from ..cases.registry import CASE_BY_NAME
+        from ..cases import registry as case_registry
+        case_registry.reload_registry()
+        CASE_BY_NAME = case_registry.CASE_BY_NAME
         self.event("diagnosis_start", f"开始定位 {name}", result.error or "")
 
         # minimal context for the toolkit; no engine logger needed for probes

@@ -12,10 +12,11 @@ CLI (cli.py): run / form / eval / knowledge / agent / sim / build / list / web
   │   │     └── target_machine.py  Telnet 目标机（提示符分帧、分块发送、串口日志）
   │   ├── firmware.py     构建 / 校验 / 烧写（sim + FPGA）/ 复位
   │   ├── report.py       report.json + report.md
-  │   ├── knowledge.py    本地知识库（地址映射 / 寄存器 / 测试点 / 文档，gitignored）
+  │   ├── knowledge.py    本地知识库（地址映射 / 寄存器 / 测试点 / 文档）
+  │   ├── project.py      未跟踪项目工作区的加载、默认配置与初始化
   │   ├── runtime_env.py  模拟器启动与 target 重定向（run/agent/web 共用）
   │   └── config.py       PlatformConfig / TargetConfig / FirmwareConfig
-  ├── cases/              用例与注册表（registry.py 汇总 ALL_CASES）
+  ├── cases/              用例基类 ShellCase + 动态注册表（从 workspace 加载）
   ├── evaluation/         评测层：Task / Criterion / Suite / Iteration / SQLite
   ├── agent/              Agent 执行 + 失败诊断（规则/探针 + LLM 工具循环）+ SQLite 时间线
   ├── web/                Web 工作台（stdlib HTTP + SSE + 单页 UI）
@@ -24,7 +25,7 @@ CLI (cli.py): run / form / eval / knowledge / agent / sim / build / list / web
 
 ## 执行流程
 
-1. `cli.py` 读取配置（默认 `configs/local.json`），筛选用例（`--cases` / `--tag` / `--form`）。
+1. `cli.py` 解析当前项目（`workspace/project.yaml` 的 `active`），读取项目 `config.json`、动态加载 `cases/*.py`，再筛选用例（`--cases` / `--tag` / `--form`）。
 2. 若启用模拟器（`--sim` 或 `sim.autostart`）：`runtime_env.prepare_sim` 启动 `SimServer`，
    并把所有 target 连接重定向到模拟器端口。
 3. `TestEngine.run_cases` 逐个执行用例；每个用例：
@@ -61,7 +62,15 @@ evals/                         # eval run
 
 var/agent/agent.db             # agent run（runs / cases / events 三表）
 var/web/agent.db               # web 工作台使用的同一结构
-knowledge/<project>/           # 本地知识库（gitignored）
+
+workspace/                     # 未跟踪的项目工作区（gitignored）
+├── project.yaml               # active: <project>
+└── projects/<name>/
+    ├── config.json            # 目标机、固件、LLM 配置
+    ├── cases/*.py             # 用例类（TestCase 子类）
+    ├── knowledge/             # 项目知识库
+    ├── forms/                 # 用例表单
+    └── evals/                 # 评测套件
 ```
 
 ## 配置模型

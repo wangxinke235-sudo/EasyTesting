@@ -19,8 +19,14 @@ def _default_evals_dir() -> Path:
 
 
 def _load_config(path: str | None) -> PlatformConfig:
-    cfg_path = Path(path) if path else Path(__file__).resolve().parents[2] / "configs" / "local.json"
-    return PlatformConfig.load(cfg_path)
+    if path:
+        return PlatformConfig.load(Path(path))
+    from ..framework.project import default_config, load_project
+    try:
+        project = load_project()
+    except FileNotFoundError:
+        return PlatformConfig()
+    return PlatformConfig.load(project.config_path) if project.config_path else default_config(project)
 
 
 async def _prepare_targets(cfg: PlatformConfig, *, force_sim: bool) -> Any:
@@ -167,7 +173,9 @@ def _list(args: argparse.Namespace) -> int:
         for t in suite.tasks:
             print(f"  {t.task_name:22s} iters={t.iterations} tags={','.join(t.tags)}")
         return 0
-    from ..cases.registry import ALL_CASES
+    from ..cases import registry as case_registry
+    case_registry.reload_registry()
+    ALL_CASES = case_registry.ALL_CASES
     print(f"{len(ALL_CASES)} registered cases (wrapped as CaseTask)")
     for c in ALL_CASES:
         print(f"  {c.name:22s} [{','.join(c.tags)}] {c.title}")

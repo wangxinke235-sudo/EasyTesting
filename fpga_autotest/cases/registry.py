@@ -1,32 +1,30 @@
-"""Central registry of built-in test cases (avoids circular imports)."""
+"""Dynamic case registry backed by the untracked project workspace.
+
+Framework code imports `ALL_CASES` / `CASE_BY_NAME` from here; the actual case
+definitions live in `workspace/projects/<active>/cases/*.py` (not tracked).
+"""
 from __future__ import annotations
 
 from typing import Type
 
-from .base import IpuCase
-from .dfs import (
-    DfsCppcTest, DfsCrgDivTest, DfsPerCoreTest, DfsStateTest, DfsTraverseTest,
-)
-from .ppu import (
-    AlertInjectTest, AlertRegTest, AmuReadPpuTest, DidtCfgTest, MdMfillTest,
-    PpuDfxTest, PpuPwrModeEnTest,
-)
-from .temp import (
-    TempInjectChannelTest, TempInjectFixedTest, TempInjectRandomTest,
-    TempMaxHistoryTest, TempReadAllTest, TsensorPartEnTest,
-)
-from .thermal import (
-    CocopressTest, DpmInitTest, DpmScaleReadbackTest, PmcScanTest, PmcStatTest,
-    ThermalReadTest, UfsFreqTest, UfsUncoreTest, X2StreamTest,
-)
+from ..framework.case import TestCase
+from ..framework.project import load_project
 
-ALL_CASES: list[Type[IpuCase]] = [
-    DfsPerCoreTest, DfsStateTest, DfsTraverseTest, DfsCppcTest, DfsCrgDivTest,
-    TempReadAllTest, TempInjectFixedTest, TempInjectChannelTest,
-    TempInjectRandomTest, TempMaxHistoryTest, TsensorPartEnTest,
-    AmuReadPpuTest, PpuDfxTest, PpuPwrModeEnTest, DidtCfgTest, AlertRegTest,
-    AlertInjectTest, MdMfillTest, ThermalReadTest, DpmInitTest,
-    DpmScaleReadbackTest, UfsFreqTest, PmcStatTest, PmcScanTest, CocopressTest,
-    X2StreamTest, UfsUncoreTest,
-]
-CASE_BY_NAME: dict[str, Type[IpuCase]] = {c.name: c for c in ALL_CASES}
+ALL_CASES: list[Type[TestCase]] = []
+CASE_BY_NAME: dict[str, Type[TestCase]] = {}
+
+
+def reload_registry(project_name: str | None = None) -> tuple[list[Type[TestCase]], dict[str, Type[TestCase]]]:
+    try:
+        project = load_project(project_name)
+        reg = project.load_cases()
+    except FileNotFoundError:
+        reg = None
+    ALL_CASES[:] = list(reg.cases) if reg else []
+    CASE_BY_NAME.clear()
+    if reg:
+        CASE_BY_NAME.update(reg.by_name)
+    return ALL_CASES, CASE_BY_NAME
+
+
+reload_registry()

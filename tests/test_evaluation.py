@@ -111,14 +111,19 @@ async def test_persistence_roundtrip(tmp_path: Path) -> None:
 def test_load_suite_and_validate(tmp_path: Path) -> None:
     suite_file = tmp_path / "suite.py"
     suite_file.write_text(
-        "from fpga_autotest.cases.dfs import DfsStateTest\n"
+        "from fpga_autotest.framework.case import TestCase\n"
         "from fpga_autotest.evaluation import CaseTask, Suite\n"
-        "suite = Suite(name='demo', tasks=[CaseTask(DfsStateTest, iterations=1)])\n",
+        "class LocalCase(TestCase):\n"
+        "    name = 'LOCAL_CASE'\n"
+        "    title = 'fixture'\n"
+        "    async def run(self):\n"
+        "        self.ctx.checks.record('ok', True)\n"
+        "suite = Suite(name='demo', tasks=[CaseTask(LocalCase, iterations=1)])\n",
         encoding="utf-8",
     )
     suite = load_suite(suite_file)
     assert suite.name == "demo"
-    assert suite.tasks[0].task_name == "DVFS_DFS_002"
+    assert suite.tasks[0].task_name == "LOCAL_CASE"
 
     with pytest.raises(ValueError):
         Suite(name="empty", tasks=[])

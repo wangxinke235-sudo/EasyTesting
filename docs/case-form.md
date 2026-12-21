@@ -5,10 +5,10 @@
 ## 命令
 
 ```bash
-uv run fpga-autotest form examples/case_form_sample.md --list
-uv run fpga-autotest form examples/case_form_sample.md \
+uv run fpga-autotest form workspace/projects/<project>/forms/case_form_sample.md --list
+uv run fpga-autotest form workspace/projects/<project>/forms/case_form_sample.md \
     --doc 模块说明.md --plan-out plan.md          # 生成 Markdown 验证方案
-uv run fpga-autotest run --sim --form examples/case_form_sample.md
+uv run fpga-autotest run --sim --form workspace/projects/<project>/forms/case_form_sample.md
 ```
 
 `form` 子命令参数：
@@ -70,4 +70,4 @@ uv run fpga-autotest run --sim --form examples/case_form_sample.md
 | FIX_001 | TIME | 时钟分频回读 | 设备上电 | 1. 设为 1000 2. 回读 | clk div 0 1000 => OK; clk info => freq 1000 | 分频回读一致 | clk,div | 60 |
 ```
 
-完整样例见 `examples/case_form_sample.md`（示例内容与具体项目无关，可在本地表单中替换）。
+表单文件同样放在未跟踪的项目工作区 `workspace/projects/<project>/forms/` 下。

@@ -3,9 +3,21 @@
 通用的 FPGA 固件自动化测试框架，覆盖：固件构建 → 烧写/回读 → 环境复位 → 用例执行 →
 寄存器/日志回读 → 评测评分 → Agent 失败定位 → 报告与 Web 工作台。
 
-框架不绑定具体芯片或项目：芯片架构、地址映射、寄存器定义、测试点与模块文档放在本地
-**知识库**（`knowledge/<project>/`，不提交到 git），目标机、固件与 LLM 端点通过
-`configs/*.json` 配置。默认在本地**固件模拟器**上离线运行；同一套用例改配置即可指向真实串口。
+框架不绑定具体芯片或项目，也不在仓库中维护用例与项目知识。所有项目相关内容放在
+**未跟踪的 `workspace/`** 目录（已加入 `.gitignore`）：
+
+```
+workspace/
+├── project.yaml                 # active: <project>
+└── projects/<name>/
+    ├── config.json              # 目标机、固件、LLM 端点配置
+    ├── cases/*.py               # 用例定义（TestCase 子类）
+    ├── knowledge/               # 地址映射、寄存器、测试点、模块文档
+    ├── forms/                   # 用例表单
+    └── evals/                   # 评测套件
+```
+
+默认在本地**固件模拟器**上离线运行；同一套用例改配置即可指向真实串口。
 
 ## 文档索引
 
@@ -18,14 +30,12 @@
 | [docs/firmware-and-hardware.md](docs/firmware-and-hardware.md) | 构建/烧写/复位工作流、真实硬件配置 |
 | [docs/evaluation.md](docs/evaluation.md) | 评测层（参考 fe2/evals）：Task/Criterion/Suite/Iteration/SQLite 持久化 |
 | [docs/knowledge-agent-web.md](docs/knowledge-agent-web.md) | 本地知识库（不进 git）、Agent 执行/失败定位、Web 工作台 |
+| [docs/project-workspace.md](docs/project-workspace.md) | 未跟踪的项目工作区：用例、知识库、配置、表单、套件组织 |
 
 ## 目录结构
 
 ```
 fpga_autotest/
-├── configs/local.json            # 本地模拟器配置（默认；项目/硬件配置放本地）
-├── examples/case_form_sample.md  # 用例表单示例
-├── evals/smoke_suite.py          # 评测套件示例
 ├── docs/                         # 文档（见上表）
 ├── fpga_autotest/
 │   ├── cli.py                    # 入口：run / form / eval / knowledge / agent / sim / build / list / web
@@ -36,13 +46,14 @@ fpga_autotest/
 │   │   ├── report.py             # report.json + report.md
 │   │   ├── firmware.py           # 构建 / 校验 / 烧写（sim + FPGA）/ 复位
 │   │   ├── form.py               # 用例表单 → 验证方案 + 可执行用例
-│   │   ├── knowledge.py          # 本地知识库（地址映射/寄存器/测试点/文档，gitignored）
+│   │   ├── knowledge.py          # 本地知识库加载（地址映射/寄存器/测试点/文档）
+│   │   ├── project.py           # 项目工作区加载（workspace/projects/<name>）
 │   │   ├── runtime_env.py        # 模拟器启动与 target 重定向（run/agent/web 共用）
 │   │   └── config.py             # 平台配置
 │   ├── evaluation/               # 评测层（Task / Criterion / Suite / Iteration / SQLite）
 │   ├── agent/                    # Agent 执行、失败诊断（规则 + LLM 工具循环）、SQLite 时间线
 │   ├── web/                      # Web 工作台（stdlib HTTP + SSE + 单页 UI）
-│   ├── cases/                    # 示例用例与注册表（可替换为具体项目用例）
+│   ├── cases/                    # 用例基类 ShellCase + 动态注册表（从 workspace 加载）
 │   └── sim/                      # 本地固件模拟器（telnetlib3 server + 寄存器/内存模型）
 ├── tests/                        # 框架回归测试（pytest）
 ├── pyproject.toml                     # 项目与依赖声明
@@ -62,9 +73,9 @@ uv run fpga-autotest run --sim --cases CASE_A CASE_B
 uv run fpga-autotest run --sim --tag dfs     # 按标签筛选
 uv run fpga-autotest sim --port 2323         # 单独启动模拟器
 uv run fpga-autotest build                   # 构建固件（配置指定 defconfig）
-uv run fpga-autotest eval run evals/smoke_suite.py --sim  # 评测套件
-uv run fpga-autotest knowledge init knowledge/<project>   # 初始化本地知识库
-uv run fpga-autotest agent run --sim --knowledge knowledge/<project>  # Agent 执行+定位
+uv run fpga-autotest eval run workspace/projects/<project>/evals/smoke_suite.py --sim  # 评测套件
+uv run fpga-autotest knowledge show       # 查看当前项目知识库
+uv run fpga-autotest agent run --sim      # Agent 执行+定位（默认读取当前项目知识库）
 uv run fpga-autotest web --port 8080         # Web 工作台
 uv run pytest -q                             # 框架回归
 ```

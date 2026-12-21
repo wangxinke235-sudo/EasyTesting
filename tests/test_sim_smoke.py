@@ -10,8 +10,38 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from fpga_autotest.cases.dfs import DfsPerCoreTest  # noqa: E402
-from fpga_autotest.framework.config import PlatformConfig  # noqa: E402
+from fpga_autotest.cases.base import ShellCase  # noqa: E402
+from fpga_autotest.framework.config import PlatformConfig, TargetConfig  # noqa: E402
+
+_CFG = PlatformConfig(
+    sim={"autostart": True, "port": 0},
+    targets={"ipu": TargetConfig(
+        name="ipu",
+        conn={"host": "127.0.0.1", "port": 2323, "connect_minwait": 0.1},
+        idle_resp="Huawei LiteOS #",
+        send_chunk_size=64,
+        read_timeout=0.3,
+        hang_timeout=30,
+    )},
+)
+
+
+class DfsPerCoreTest(ShellCase):
+    name = "TEST_DFS_001"
+    title = "local fixture DFS case"
+    tags = ("dfs",)
+    timeout = 30
+
+    async def run(self) -> None:
+        body = await self.cmd("dfs acg3 0 2000")
+        line = next((l for l in body if "PrvPpuFreqSet" in l), "")
+        self.check("dfs acg3 returns OK", "PrvPpuFreqSet OK" in line,
+                   expected="PrvPpuFreqSet OK", actual=line)
+        body = await self.cmd("cur_freq")
+        freq = next((l for l in body if "core 0 freq is" in l), "")
+        self.check("cur_freq reads back 2000", "core 0 freq is 2000" in freq,
+                   expected="core 0 freq is 2000", actual=freq)
+
 from fpga_autotest.framework import engine as engine_mod  # noqa: E402
 from fpga_autotest.sim.server import SimServer  # noqa: E402
 
@@ -19,7 +49,7 @@ from fpga_autotest.sim.server import SimServer  # noqa: E402
 @pytest.mark.asyncio
 async def test_long_reply_not_truncated(tmp_path: Path) -> None:
     """192-line reply must not lose a line to CRLF chunk boundaries."""
-    cfg = PlatformConfig.load(ROOT / "configs" / "local.json")
+    cfg = _CFG
     async with SimServer(port=0) as srv:
         tc = cfg.targets["ipu"]
         tc.conn.update({"host": "127.0.0.1", "port": srv.port, "connect_minwait": 0.1})
@@ -42,7 +72,7 @@ async def test_long_reply_not_truncated(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_dfs_case_passes_against_simulator(tmp_path: Path) -> None:
-    cfg = PlatformConfig.load(ROOT / "configs" / "local.json")
+    cfg = _CFG
     async with SimServer(port=0) as srv:
         tc = cfg.targets["ipu"]
         tc.conn.update({"host": "127.0.0.1", "port": srv.port, "connect_minwait": 0.1})
