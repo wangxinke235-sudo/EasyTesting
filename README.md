@@ -10,14 +10,16 @@
 ```
 fpga_autotest/
 ├── configs/local.json          # 本地模拟器配置（默认）
+├── examples/case_form_sample.md  # 用例表单示例
 ├── fpga_autotest/
-│   ├── cli.py                  # 入口：run / sim / build / list
+│   ├── cli.py                  # 入口：run / form / sim / build / list
 │   ├── framework/
 │   │   ├── target_machine.py   # Telnet 目标机（提示符分帧、命令分块发送、日志）
-│   │   ├── engine.py           # 用例执行引擎（超时、teardown、结果）
+│   │   ├── engine.py           # 用例执行引擎（超时、重试、fail-fast、teardown）
 │   │   ├── checks.py           # 结构化检查点（expected / actual / detail）
 │   │   ├── report.py           # report.json + report.md
-│   │   ├── firmware.py         # 构建 / 校验 / 烧写 / 复位
+│   │   ├── firmware.py         # 构建 / 校验 / 烧写（sim + FPGA）/ 复位
+│   │   ├── form.py             # 用例表单 → 验证方案 + 可执行用例
 │   │   └── config.py           # 平台配置
 │   ├── cases/                  # 1650L 用例（DFS/TEMP/AMU/PPU/DIDT/ALERT/DPM/PMC/...）
 │   └── sim/                    # 本地固件模拟器（telnetlib3 server + 寄存器/内存模型）
