@@ -62,7 +62,13 @@ AI 接入点（`agent/llm.py` 为统一 OpenAI 兼容客户端）：
 - **Web 对话**（`agent/chat_agent.py`）：LLM 工具循环，工具可真正启动运行/查询状态/诊断/查知识库；
 - 两处都支持无 LLM 回退（规则 + 探针 / 规则指令）。
 
-配置（`configs/*.json`）：
+配置 `base_url / model / api_key` 有两种方式：
+
+1. **Web 对话框（推荐，即时生效）**：打开 `uv run fpga-autotest web`，右侧“对话指令”栏顶部点击 **“AI 设置”** 按钮，
+   填写 Base URL（如 `http://127.0.0.1:8000/v1`）、Model、API Key、Temperature、Timeout 并保存。
+   配置写入 `var/web/agent.db`（或 `--data-dir` 下的 `agent.db`）的 `settings` 表，覆盖项目 `config.json` 的 `llm`；
+   保存后“AI 未配置”徽标变为“AI 已启用”，对话与失败诊断均使用该模型，无需重启。
+2. **项目配置文件**：编辑 `workspace/projects/<project>/config.json` 的 `llm` 字段（`web`、`agent run`、`eval` 通用）：
 
 ```json
 "llm": {
@@ -73,6 +79,14 @@ AI 接入点（`agent/llm.py` 为统一 OpenAI 兼容客户端）：
   "timeout": 60,
   "enabled": true
 }
+```
+
+也可用 CLI 查看/设置当前生效配置：
+
+```bash
+curl -s http://127.0.0.1:8080/api/settings/llm
+curl -s -X POST http://127.0.0.1:8080/api/settings/llm -H 'Content-Type: application/json' \
+  -d '{"base_url":"http://host:8000/v1","model":"<model-name>","api_key":"<key>"}'
 ```
 
 运行数据（不提交到 git，`.gitignore` 已排除 `var/`）：`var/agent/agent.db`，表

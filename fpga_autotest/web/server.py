@@ -158,6 +158,7 @@ class AgentService:
         # deep-copy config so simulator redirection does not leak between runs
         import copy
         cfg = copy.deepcopy(self.config)
+        cfg.llm = self.effective_llm_config()
         runner = make_agent_runner(cfg, store=self.store, run_id=run_id,
                                    knowledge_dir=self.knowledge_dir)
         with self._lock:
