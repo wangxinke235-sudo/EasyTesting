@@ -44,6 +44,7 @@ class PlatformConfig:
     firmware: FirmwareConfig = field(default_factory=FirmwareConfig)
     sim: dict[str, Any] = field(default_factory=dict)
     case_options: dict[str, Any] = field(default_factory=dict)
+    llm: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def load(cls, path: str | Path) -> "PlatformConfig":
@@ -61,6 +62,7 @@ class PlatformConfig:
             firmware=fw,
             sim=raw.get("sim", {}),
             case_options=raw.get("case_options", {}),
+            llm=raw.get("llm", {}),
         )
 
     def target(self, name: str) -> TargetConfig:

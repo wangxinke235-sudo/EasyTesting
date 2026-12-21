@@ -1,0 +1,170 @@
+"""Tools exposed to the diagnosis agent: target probes and knowledge lookups."""
+from __future__ import annotations
+
+import inspect
+from pathlib import Path
+from typing import Any, Type
+
+from ..framework.case import TestContext
+from ..framework.knowledge import KnowledgeBase
+from ..framework.target_machine import TargetMachine
+
+# Read-only probes are always safe to run during diagnosis; anything else is
+# only replayed when explicitly allowed.
+READ_ONLY_PREFIXES = (
+    "md ", "cur_freq", "temp dumpall", "temp tempall", "temp max_history",
+    "ppu dfx", "pmu", "amu read", "pmc_stat", "thermal read", "dpm scale",
+    "dfs status", "dfs crg", "simctl info", "cat ", "ls",
+)
+
+
+def is_read_only_command(cmd: str) -> bool:
+    c = cmd.strip()
+    return any(c == p.strip() or c.startswith(p) for p in READ_ONLY_PREFIXES)
+
+
+TOOL_SCHEMAS: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "run_command",
+            "description": "Send a command to the DUT console (e.g. md 0x7c73300, cur_freq, temp dumpall core) and return its output lines.",
+            "parameters": {
+                "type": "object",
+                "properties": {"command": {"type": "string", "description": "Shell command to send"}},
+                "required": ["command"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_knowledge",
+            "description": "Search the local project knowledge base (chip arch, address map, registers, testpoints, module docs).",
+            "parameters": {
+                "type": "object",
+                "properties": {"query": {"type": "string"}},
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "resolve_address",
+            "description": "Resolve a symbolic address spec such as PPU_CPU_ATS_BASE[0]+0x3300 to an absolute hex address.",
+            "parameters": {
+                "type": "object",
+                "properties": {"spec": {"type": "string"}},
+                "required": ["spec"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_knowledge_doc",
+            "description": "Read a module documentation file from the knowledge base.",
+            "parameters": {
+                "type": "object",
+                "properties": {"name": {"type": "string", "description": "Doc stem, e.g. dfs"}},
+                "required": ["name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_case_source",
+            "description": "Read the Python source of a registered test case by name.",
+            "parameters": {
+                "type": "object",
+                "properties": {"name": {"type": "string"}},
+                "required": ["name"],
+            },
+        },
+    },
+]
+
+
+class AgentToolkit:
+    """Executes agent tools against a live target and the project knowledge base."""
+
+    def __init__(self, ctx: TestContext, kb: KnowledgeBase | None,
+                 case_classes: dict[str, Type]) -> None:
+        self.ctx = ctx
+        self.kb = kb
+        self.case_classes = case_classes
+        self.target: TargetMachine | None = None
+        self.probe_log: list[dict[str, Any]] = []
+
+    async def connect(self, target_name: str = "ipu") -> TargetMachine:
+        tm = await self.ctx.target(target_name)
+        tm.set_idle_resp(tm.idle_resp)
+        self.target = tm
+        return tm
+
+    async def run_command(self, command: str, *, timeout: int = 15) -> str:
+        if self.target is None:
+            await self.connect()
+        assert self.target is not None
+        lines = await self.target.run_command(command, timeout=timeout)
+        out = "\n".join(l.rstrip("\r") for l in lines)
+        self.probe_log.append({"command": command, "output": out})
+        return out[:4000] if len(out) > 4000 else out
+
+    def search_knowledge(self, query: str) -> str:
+        if self.kb is None:
+            return "knowledge base not configured"
+        hits = self.kb.search(query, limit=8)
+        if not hits:
+            return "no matches"
+        import json
+        return json.dumps(hits, ensure_ascii=False, indent=1)[:4000]
+
+    def resolve_address(self, spec: str) -> str:
+        if self.kb is None:
+            return "knowledge base not configured"
+        try:
+            addr = self.kb.resolve_address(spec)
+            return f"{spec} = 0x{addr:08x}"
+        except Exception as exc:  # noqa: BLE001
+            return f"error: {exc}"
+
+    def read_knowledge_doc(self, name: str) -> str:
+        if self.kb is None:
+            return "knowledge base not configured"
+        for stem, text in self.kb.docs.items():
+            if stem.lower() == name.lower():
+                return text[:4000]
+        return f"doc {name!r} not found (have: {sorted(self.kb.docs)})"
+
+    def read_case_source(self, name: str) -> str:
+        cls = self.case_classes.get(name)
+        if cls is None:
+            return f"unknown case {name!r}"
+        try:
+            return inspect.getsource(cls)[:4000]
+        except (OSError, TypeError) as exc:
+            return f"source unavailable: {exc}"
+
+    async def call(self, name: str, args: dict[str, Any]) -> str:
+        if name == "run_command":
+            cmd = str(args.get("command", "")).strip()
+            if not cmd:
+                return "error: empty command"
+            if not is_read_only_command(cmd):
+                return (
+                    f"error: {cmd!r} is not a read-only probe. "
+                    f"Allowed prefixes: {', '.join(READ_ONLY_PREFIXES)}"
+                )
+            return await self.run_command(cmd)
+        if name == "search_knowledge":
+            return self.search_knowledge(str(args.get("query", "")))
+        if name == "resolve_address":
+            return self.resolve_address(str(args.get("spec", "")))
+        if name == "read_knowledge_doc":
+            return self.read_knowledge_doc(str(args.get("name", "")))
+        if name == "read_case_source":
+            return self.read_case_source(str(args.get("name", "")))
+        return f"error: unknown tool {name!r}"

@@ -15,40 +15,16 @@ import sys
 from pathlib import Path
 from typing import Type
 
-from .cases.base import IpuCase
-from .cases.dfs import (
-    DfsCppcTest, DfsCrgDivTest, DfsPerCoreTest, DfsStateTest, DfsTraverseTest,
-)
-from .cases.ppu import (
-    AlertInjectTest, AlertRegTest, AmuReadPpuTest, DidtCfgTest, MdMfillTest,
-    PpuDfxTest, PpuPwrModeEnTest,
-)
-from .cases.temp import (
-    TempInjectChannelTest, TempInjectFixedTest, TempInjectRandomTest,
-    TempMaxHistoryTest, TempReadAllTest, TsensorPartEnTest,
-)
-from .cases.thermal import (
-    CocopressTest, DpmInitTest, DpmScaleReadbackTest, PmcScanTest, PmcStatTest,
-    ThermalReadTest, UfsFreqTest, UfsUncoreTest, X2StreamTest,
-)
+from .cases.registry import ALL_CASES, CASE_BY_NAME
 from .framework.config import PlatformConfig
 from .framework.engine import TestEngine
 from .framework.firmware import FirmwareWorkflow
 from .framework.form import build_scripted_cases, load_form, render_plan
 from .framework.report import write_reports
+from .framework.knowledge import DEFAULT_KNOWLEDGE_DIR, KnowledgeBase, init_knowledge_dir
+from .framework.runtime_env import prepare_sim
 from .evaluation.cli import register_eval_subcommands
 from .sim.server import SimServer
-
-ALL_CASES: list[Type[IpuCase]] = [
-    DfsPerCoreTest, DfsStateTest, DfsTraverseTest, DfsCppcTest, DfsCrgDivTest,
-    TempReadAllTest, TempInjectFixedTest, TempInjectChannelTest,
-    TempInjectRandomTest, TempMaxHistoryTest, TsensorPartEnTest,
-    AmuReadPpuTest, PpuDfxTest, PpuPwrModeEnTest, DidtCfgTest, AlertRegTest,
-    AlertInjectTest, MdMfillTest, ThermalReadTest, DpmInitTest,
-    DpmScaleReadbackTest, UfsFreqTest, PmcStatTest, PmcScanTest, CocopressTest,
-    X2StreamTest, UfsUncoreTest,
-]
-CASE_BY_NAME = {c.name: c for c in ALL_CASES}
 
 
 def _load_config(path: str | None) -> tuple[PlatformConfig, Path]:
@@ -149,6 +125,52 @@ def main(argv: list[str] | None = None) -> int:
     p_list.set_defaults(func=_list)
     register_eval_subcommands(sub)
 
+    p_kb = sub.add_parser("knowledge", help="local project knowledge base (not committed to git)")
+    kb_sub = p_kb.add_subparsers(dest="knowledge_command", required=True)
+    p_kb_init = kb_sub.add_parser("init", help="create knowledge skeleton")
+    p_kb_init.add_argument("dir", nargs="?", default=str(DEFAULT_KNOWLEDGE_DIR))
+    p_kb_init.add_argument("--project", default="1650L_1920")
+    p_kb_init.add_argument("--force", action="store_true")
+    p_kb_init.set_defaults(func=_knowledge_init)
+    p_kb_show = kb_sub.add_parser("show", help="show knowledge summary")
+    p_kb_show.add_argument("--dir", default=None)
+    p_kb_show.set_defaults(func=_knowledge_show)
+    p_kb_search = kb_sub.add_parser("search", help="search knowledge base")
+    p_kb_search.add_argument("query")
+    p_kb_search.add_argument("--dir", default=None)
+    p_kb_search.set_defaults(func=_knowledge_search)
+    p_kb_resolve = kb_sub.add_parser("resolve", help="resolve symbolic address")
+    p_kb_resolve.add_argument("spec")
+    p_kb_resolve.add_argument("--dir", default=None)
+    p_kb_resolve.set_defaults(func=_knowledge_resolve)
+
+    p_agent = sub.add_parser("agent", help="agent-driven case execution with failure diagnosis")
+    agent_sub = p_agent.add_subparsers(dest="agent_command", required=True)
+    p_agent_run = agent_sub.add_parser("run", help="run cases, diagnose failures, print analysis")
+    p_agent_run.add_argument("--config", default=None)
+    p_agent_run.add_argument("--cases", nargs="*", default=None)
+    p_agent_run.add_argument("--tag", default=None)
+    p_agent_run.add_argument("--sim", action="store_true")
+    p_agent_run.add_argument("--knowledge", default=None, help="knowledge directory")
+    p_agent_run.add_argument("--out", default=None, help="agent data dir (default: var/agent)")
+    p_agent_run.add_argument("--run-id", default=None)
+    p_agent_run.set_defaults(func=lambda a: asyncio.run(_agent_run(a)))
+    p_agent_runs = agent_sub.add_parser("runs", help="list agent runs")
+    p_agent_runs.add_argument("--out", default=None)
+    p_agent_runs.set_defaults(func=_agent_runs)
+    p_agent_show = agent_sub.add_parser("show", help="show an agent run with diagnosis timeline")
+    p_agent_show.add_argument("run_id", nargs="?", default=None)
+    p_agent_show.add_argument("--out", default=None)
+    p_agent_show.set_defaults(func=_agent_show)
+
+    p_web = sub.add_parser("web", help="start the web workbench")
+    p_web.add_argument("--config", default=None)
+    p_web.add_argument("--host", default="127.0.0.1")
+    p_web.add_argument("--port", type=int, default=8080)
+    p_web.add_argument("--data-dir", default=None)
+    p_web.add_argument("--knowledge", default=None)
+    p_web.set_defaults(func=_web)
+
     args = parser.parse_args(argv)
     return args.func(args)
 
@@ -193,6 +215,148 @@ async def _serve_sim(host: str, port: int) -> None:
         await asyncio.Event().wait()
     finally:
         await srv.stop()
+
+
+def _knowledge_init(args: argparse.Namespace) -> int:
+    root = init_knowledge_dir(Path(args.dir), project=args.project, force=args.force)
+    print(f"Knowledge base created: {root}")
+    return 0
+
+
+def _knowledge_show(args: argparse.Namespace) -> int:
+    try:
+        kb = KnowledgeBase.load(args.dir or DEFAULT_KNOWLEDGE_DIR)
+    except FileNotFoundError as exc:
+        print(exc)
+        return 1
+    import json
+    print(json.dumps(kb.summary(), ensure_ascii=False, indent=2))
+    return 0
+
+
+def _knowledge_search(args: argparse.Namespace) -> int:
+    try:
+        kb = KnowledgeBase.load(args.dir or DEFAULT_KNOWLEDGE_DIR)
+    except FileNotFoundError as exc:
+        print(exc)
+        return 1
+    import json
+    hits = kb.search(args.query, limit=20)
+    print(json.dumps(hits, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _knowledge_resolve(args: argparse.Namespace) -> int:
+    try:
+        kb = KnowledgeBase.load(args.dir or DEFAULT_KNOWLEDGE_DIR)
+    except FileNotFoundError as exc:
+        print(exc)
+        return 1
+    try:
+        addr = kb.resolve_address(args.spec)
+    except Exception as exc:  # noqa: BLE001
+        print(f"error: {exc}")
+        return 1
+    print(f"{args.spec} = 0x{addr:08x}")
+    return 0
+
+
+async def _agent_run(args: argparse.Namespace) -> int:
+    from .agent.runner import make_agent_runner
+    from .agent.store import AgentStore, new_agent_run_id
+    from .cases.registry import CASE_BY_NAME
+
+    cfg, _ = _load_config(args.config)
+    if args.cases:
+        unknown = [n for n in args.cases if n not in CASE_BY_NAME]
+        if unknown:
+            print(f"unknown cases: {unknown}")
+            return 2
+        cases = [CASE_BY_NAME[n] for n in args.cases]
+    else:
+        cases = list(ALL_CASES)
+    if args.tag:
+        cases = [c for c in cases if args.tag in c.tags]
+    out_dir = Path(args.out) if args.out else Path("var") / "agent"
+    store = AgentStore(out_dir / "agent.db")
+    run_id = args.run_id or new_agent_run_id()
+    runner = make_agent_runner(cfg, store=store, run_id=run_id,
+                               knowledge_dir=args.knowledge)
+    sim = await prepare_sim(cfg, force_sim=args.sim)
+    try:
+        result = await runner.run(cases)
+    finally:
+        store.close()
+        if sim is not None:
+            await sim.stop()
+    print("\n" + "=" * 60)
+    print(result["final_analysis"])
+    print("=" * 60)
+    print(f"agent run: {result['run_id']}  verdict={result['verdict']}  status={result['status']}")
+    return 0 if result["verdict"] == "pass" else 1
+
+
+def _agent_runs(args: argparse.Namespace) -> int:
+    from .agent.store import AgentStore
+    out_dir = Path(args.out) if args.out else Path("var") / "agent"
+    store = AgentStore(out_dir / "agent.db")
+    try:
+        for r in store.list_runs():
+            print(f"{r['run_id']:40s} {r['status']:10s} verdict={r.get('verdict') or '-':7s} {r['started_at']}")
+    finally:
+        store.close()
+    return 0
+
+
+def _agent_show(args: argparse.Namespace) -> int:
+    from .agent.store import AgentStore
+    out_dir = Path(args.out) if args.out else Path("var") / "agent"
+    store = AgentStore(out_dir / "agent.db")
+    try:
+        run_id = args.run_id
+        if run_id is None:
+            runs = store.list_runs()
+            if not runs:
+                print("no agent runs")
+                return 1
+            run_id = runs[0]["run_id"]
+        run = store.get_run(run_id)
+        if run is None:
+            print(f"agent run {run_id!r} not found")
+            return 1
+        print(f"Run {run['run_id']}  status={run['status']}  verdict={run.get('verdict')}")
+        print(f"Started {run['started_at']}  finished {run.get('finished_at')}")
+        print("-" * 60)
+        for c in store.get_cases(run_id):
+            ck = c.get("checks") or {}
+            print(f"CASE {c['case_name']:22s} {c['status']:8s} {c['duration_s']:.2f}s checks={ck.get('passed',0)}/{ck.get('total',0)}")
+            if c.get("error"):
+                print(f"  error: {c['error']}")
+            diag = c.get("diagnosis")
+            if diag:
+                print(f"  root_cause: {diag.get('root_cause')}")
+                for h in (diag.get("hypotheses") or [])[:3]:
+                    print(f"    - [{h.get('confidence')}] {h.get('cause')} :: {h.get('suggestion')}")
+        print("-" * 60)
+        print(run.get("final_analysis") or "")
+        events = store.get_events(run_id)
+        if events:
+            print("-" * 60)
+            print("Timeline:")
+            for ev in events:
+                print(f"  #{ev['seq']:02d} [{ev['kind']}] {ev['title']}")
+    finally:
+        store.close()
+    return 0
+
+
+def _web(args: argparse.Namespace) -> int:
+    from .web.server import serve_web
+    cfg, _ = _load_config(args.config)
+    serve_web(cfg, host=args.host, port=args.port,
+              data_dir=Path(args.data_dir) if args.data_dir else None,
+              knowledge_dir=Path(args.knowledge) if args.knowledge else None)
+    return 0
 
 
 if __name__ == "__main__":

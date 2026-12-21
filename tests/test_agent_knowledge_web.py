@@ -1,0 +1,289 @@
+"""Tests for knowledge base, agent diagnosis (rule + LLM loop), and web API."""
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+import requests
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from fpga_autotest.agent.diagnose import diagnose_case  # noqa: E402
+from fpga_autotest.agent.llm import LlmClient, LlmConfig  # noqa: E402
+from fpga_autotest.agent.runner import AgentRunner, make_agent_runner  # noqa: E402
+from fpga_autotest.agent.store import AgentStore, new_agent_run_id  # noqa: E402
+from fpga_autotest.cases.registry import ALL_CASES, CASE_BY_NAME  # noqa: E402
+from fpga_autotest.framework.case import (  # noqa: E402
+    CaseResult, CheckRecorder, StepLogger, TestCase, TestContext,
+)
+from fpga_autotest.framework.config import PlatformConfig  # noqa: E402
+from fpga_autotest.framework.knowledge import (  # noqa: E402
+    KnowledgeBase, init_knowledge_dir,
+)
+from fpga_autotest.framework.runtime_env import prepare_sim  # noqa: E402
+from fpga_autotest.web.server import AgentService, _make_handler  # noqa: E402
+
+
+# ---- knowledge base -------------------------------------------------------
+
+def test_knowledge_init_load_and_resolve(tmp_path: Path) -> None:
+    root = init_knowledge_dir(tmp_path / "kb", project="chipX")
+    kb = KnowledgeBase.load(root)
+    assert kb.summary()["project"] == "chipX"
+    assert kb.resolve_address("PPU_CPU_ATS_BASE[0]+0x3300") == 0x07C03300
+    assert kb.resolve_address("PPU_CPU_ATS_BASE[2]") == 0x07C20000
+    hits = kb.search("DPM")
+    assert any(h["kind"] == "register" for h in hits)
+    assert any(h["kind"] == "address" for h in kb.search("PMC"))
+
+
+def test_knowledge_yaml_aliases_and_search(tmp_path: Path) -> None:
+    root = tmp_path / "kb"
+    root.mkdir()
+    (root / "project.yaml").write_text("name: demo\n", encoding="utf-8")
+    (root / "address_map.yaml").write_text(
+        "addresses:\n  - name: PPU_BASE\n    base: 0x1000\n    stride: 0x100\n    aliases: [ppu]\n",
+        encoding="utf-8",
+    )
+    (root / "registers.yaml").write_text(
+        "registers:\n  - name: CTRL\n    base: ppu\n    offset: 0x10\n    description: control reg\n"
+        "    fields:\n      - name: en\n        bits: '0'\n        description: enable bit\n",
+        encoding="utf-8",
+    )
+    (root / "testpoints.yaml").write_text(
+        "testpoints:\n  - id: TP1\n    title: check control reg\n", encoding="utf-8",
+    )
+    (root / "docs").mkdir()
+    (root / "docs" / "ctrl.md").write_text("CTRL 寄存器用于使能模块。", encoding="utf-8")
+    kb = KnowledgeBase.load(root)
+    assert kb.resolve_address("ppu[1]") == 0x1100
+    assert kb.resolve_address("PPU_BASE[1]+0x10") == 0x1110
+    reg = kb.find_register("CTRL")[0]
+    assert kb.register_address(reg, index=2) == 0x1210
+    assert kb.search("使能")[0]["kind"] == "doc"
+    assert kb.search("TP1")[0]["kind"] == "testpoint"
+
+
+# ---- diagnosis ------------------------------------------------------------
+
+class _FailingCase(TestCase):
+    name = "BROKEN_001"
+    title = "intentionally failing"
+    timeout = 10
+
+    async def run(self) -> None:
+        self.ctx.logger.info(">>> temp dumpall core")
+        self.ctx.checks.record("temp lines", False, expected=192, actual=0,
+                               detail="command returned nothing")
+
+
+def _failure_result() -> CaseResult:
+    return CaseResult(
+        case_id="120000", name="BROKEN_001", title="intentionally failing",
+        status="failed", duration_s=0.1,
+        checks={"total": 1, "passed": 0, "failed": 1, "checks": [
+            {"name": "temp lines", "step": "", "passed": False,
+             "expected": 192, "actual": 0, "detail": "command returned nothing"}
+        ]},
+        steps=[">>> temp dumpall core"],
+    )
+
+
+@pytest.mark.asyncio
+async def test_rule_based_diagnosis_without_llm(tmp_path: Path) -> None:
+    root = init_knowledge_dir(tmp_path / "kb")
+    kb = KnowledgeBase.load(root)
+    log = StepLogger(tmp_path / "d.log")
+    ctx = TestContext(config=PlatformConfig(), case_name="BROKEN_001",
+                      run_dir=tmp_path, logger=log, checks=CheckRecorder())
+    events: list[tuple[str, str]] = []
+    diag = await diagnose_case(
+        _failure_result(), ctx, kb, {"BROKEN_001": _FailingCase}, None,
+        emit=lambda k, t, d="": events.append((k, t)),
+    )
+    log.close()
+    assert diag.case_name == "BROKEN_001"
+    assert diag.root_cause
+    assert diag.hypotheses
+    assert any(h.cause for h in diag.hypotheses)
+    assert not diag.llm_used
+    assert any(k == "diagnosis" for k, _ in events)
+
+
+# ---- LLM tool loop with a fake OpenAI endpoint ----------------------------
+
+class _FakeLlmHandler(BaseHTTPRequestHandler):
+    calls: list[dict] = []
+
+    def log_message(self, *args) -> None:
+        pass
+
+    def do_POST(self) -> None:
+        length = int(self.headers.get("Content-Length") or 0)
+        body = json.loads(self.rfile.read(length).decode("utf-8"))
+        type(self).calls.append(body)
+        has_tool_result = any(m.get("role") == "tool" for m in body.get("messages", []))
+        if not has_tool_result:
+            message = {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {
+                        "name": "search_knowledge",
+                        "arguments": json.dumps({"query": "PPU"}),
+                    },
+                }],
+            }
+        else:
+            message = {
+                "role": "assistant",
+                "content": json.dumps({
+                    "root_cause": "寄存器偏移与预期不符",
+                    "summary": "探针与知识库共同指向偏移配置",
+                    "hypotheses": [{
+                        "cause": "寄存器偏移配置错误",
+                        "evidence": "知识库寄存器偏移与回读不一致",
+                        "suggestion": "核对 PPU_CPU_ATS_BASE 与偏移",
+                        "confidence": "high",
+                    }],
+                    "analysis": "LLM 结论",
+                }, ensure_ascii=False),
+            }
+        data = json.dumps({"choices": [{"message": message}]}).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+@pytest.mark.asyncio
+async def test_llm_tool_loop_diagnosis(tmp_path: Path) -> None:
+    _FakeLlmHandler.calls = []
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _FakeLlmHandler)
+    port = server.server_address[1]
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    try:
+        client = LlmClient(LlmConfig(base_url=f"http://127.0.0.1:{port}/v1", model="fake-model"))
+        root = init_knowledge_dir(tmp_path / "kb")
+        kb = KnowledgeBase.load(root)
+        log = StepLogger(tmp_path / "d.log")
+        ctx = TestContext(config=PlatformConfig(), case_name="BROKEN_001",
+                          run_dir=tmp_path, logger=log, checks=CheckRecorder())
+        events: list[str] = []
+        diag = await diagnose_case(
+            _failure_result(), ctx, kb, {"BROKEN_001": _FailingCase}, client,
+            emit=lambda k, t, d="": events.append(k),
+        )
+        log.close()
+        assert diag.llm_used
+        assert diag.root_cause == "寄存器偏移与预期不符"
+        assert diag.hypotheses[0].confidence == "high"
+        assert any(k == "tool_call" for k in events)
+        assert len(_FakeLlmHandler.calls) == 2
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+# ---- agent runner against simulator ---------------------------------------
+
+@pytest.mark.asyncio
+async def test_agent_runner_pass_and_failure_analysis(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = PlatformConfig.load(ROOT / "configs" / "local.json")
+    cfg.sim["port"] = 0
+    kb_root = init_knowledge_dir(tmp_path / "kb")
+    store = AgentStore(tmp_path / "agent.db")
+    run_id = new_agent_run_id()
+    runner = make_agent_runner(cfg, store=store, run_id=run_id, knowledge_dir=kb_root)
+    sim = await prepare_sim(cfg, force_sim=True)
+    try:
+        result = await runner.run([CASE_BY_NAME["DVFS_DFS_002"]])
+    finally:
+        await sim.stop()
+    assert result["verdict"] == "pass"
+    assert store.get_run(run_id)["verdict"] == "pass"
+    events = store.get_events(run_id)
+    assert any(e["kind"] == "run_start" for e in events)
+    assert any(e["kind"] == "case_pass" for e in events)
+    assert any(e["kind"] == "run_finish" for e in events)
+
+    # failure path: inject a failing case
+    store2 = AgentStore(tmp_path / "agent2.db")
+    run_id2 = new_agent_run_id()
+    runner2 = make_agent_runner(cfg, store=store2, run_id=run_id2, knowledge_dir=kb_root)
+    sim2 = await prepare_sim(cfg, force_sim=True)
+    try:
+        result2 = await runner2.run([_FailingCase])
+    finally:
+        await sim2.stop()
+        store.close()
+    assert result2["verdict"] == "fail"
+    case = store2.get_cases(run_id2)[0]
+    assert case["status"] == "failed"
+    assert case["diagnosis"]["root_cause"]
+    assert result2["final_analysis"]
+    store2.close()
+
+
+# ---- web API --------------------------------------------------------------
+
+@pytest.fixture()
+def web_server(tmp_path: Path):
+    cfg = PlatformConfig.load(ROOT / "configs" / "local.json")
+    cfg.sim["port"] = 0
+    kb_root = init_knowledge_dir(tmp_path / "kb")
+    service = AgentService(cfg, data_dir=tmp_path / "var", knowledge_dir=kb_root)
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _make_handler(service))
+    port = httpd.server_address[1]
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    yield f"http://127.0.0.1:{port}", service
+    httpd.shutdown()
+    httpd.server_close()
+    service.store.close()
+
+
+def test_web_api_cases_knowledge_and_run(web_server) -> None:
+    base, service = web_server
+    s = requests.Session()
+    s.trust_env = False
+    assert s.get(f"{base}/api/health", timeout=5).json()["ok"] is True
+    cases = s.get(f"{base}/api/cases", timeout=5).json()
+    assert len(cases) == len(ALL_CASES)
+    kb = s.get(f"{base}/api/knowledge/summary", timeout=5).json()["knowledge"]
+    assert kb["project"]
+    hits = s.get(f"{base}/api/knowledge/search", params={"q": "PPU"}, timeout=5).json()["hits"]
+    assert hits
+
+    resp = s.post(f"{base}/api/agent/run",
+                  json={"cases": ["DVFS_DFS_002"], "sim": True}, timeout=5)
+    assert resp.status_code == 202
+    run_id = resp.json()["run_id"]
+    deadline = time.time() + 30
+    run = None
+    while time.time() < deadline:
+        run = s.get(f"{base}/api/agent/runs/{run_id}", timeout=5).json()["run"]
+        if run.get("finished_at"):
+            break
+        time.sleep(0.3)
+    assert run and run["finished_at"], "agent run did not finish in time"
+    assert run["verdict"] == "pass"
+    data = s.get(f"{base}/api/agent/runs/{run_id}", timeout=5).json()
+    assert data["cases"][0]["case_name"] == "DVFS_DFS_002"
+    assert any(e["kind"] == "run_finish" for e in data["events"])
+
+    runs = s.get(f"{base}/api/agent/runs", timeout=5).json()["runs"]
+    assert any(r["run_id"] == run_id for r in runs)
+    html = s.get(f"{base}/", timeout=5).text
+    assert "FPGA 自动化测试工作台" in html

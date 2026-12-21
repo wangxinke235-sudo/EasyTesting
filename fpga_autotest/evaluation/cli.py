@@ -167,7 +167,7 @@ def _list(args: argparse.Namespace) -> int:
         for t in suite.tasks:
             print(f"  {t.task_name:22s} iters={t.iterations} tags={','.join(t.tags)}")
         return 0
-    from ..cli import ALL_CASES
+    from ..cases.registry import ALL_CASES
     print(f"{len(ALL_CASES)} registered cases (wrapped as CaseTask)")
     for c in ALL_CASES:
         print(f"  {c.name:22s} [{','.join(c.tags)}] {c.title}")

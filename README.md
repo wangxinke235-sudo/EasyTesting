@@ -15,6 +15,7 @@
 | [docs/simulator.md](docs/simulator.md) | 本地固件模拟器支持的 shell 子集、地址拓扑、已知固件行为 |
 | [docs/firmware-and-hardware.md](docs/firmware-and-hardware.md) | 构建/烧写/复位工作流、1650L 固件修改记录、真实 FPGA 配置 |
 | [docs/evaluation.md](docs/evaluation.md) | 评测层（参考 fe2/evals）：Task/Criterion/Suite/Iteration/SQLite 持久化 |
+| [docs/knowledge-agent-web.md](docs/knowledge-agent-web.md) | 本地知识库（不进 git）、Agent 执行/失败定位、Web 工作台 |
 
 ## 目录结构
 
@@ -33,8 +34,11 @@ fpga_autotest/
 │   │   ├── report.py             # report.json + report.md
 │   │   ├── firmware.py           # 构建 / 校验 / 烧写（sim + FPGA）/ 复位
 │   │   ├── form.py               # 用例表单 → 验证方案 + 可执行用例
+│   │   ├── knowledge.py          # 本地知识库（地址映射/寄存器/测试点/文档，gitignored）
 │   │   └── config.py             # 平台配置
 │   ├── evaluation/               # 评测层（Task / Criterion / Suite / Iteration / SQLite）
+│   ├── agent/                    # Agent 执行、失败诊断（规则 + LLM 工具循环）、SQLite 时间线
+│   ├── web/                      # Web 工作台（stdlib HTTP + SSE + 单页 UI）
 │   ├── cases/                    # 1650L 用例（DFS/TEMP/AMU/PPU/DIDT/ALERT/DPM/PMC/...）
 │   └── sim/                      # 本地固件模拟器（telnetlib3 server + 寄存器/内存模型）
 ├── tests/                        # 框架回归测试（pytest）
@@ -53,6 +57,9 @@ uv venv .venv && uv pip install --python .venv/bin/python -e . pytest pytest-asy
 .venv/bin/python -m fpga_autotest sim --port 2323         # 单独启动模拟器
 .venv/bin/python -m fpga_autotest build                   # 构建 1650L_1920 固件
 .venv/bin/python -m fpga_autotest eval run evals/smoke_suite.py --sim  # 评测套件
+.venv/bin/python -m fpga_autotest knowledge init knowledge/1650L_1920  # 初始化本地知识库
+.venv/bin/python -m fpga_autotest agent run --sim --knowledge knowledge/1650L_1920  # Agent 执行+定位
+.venv/bin/python -m fpga_autotest web --port 8080      # Web 工作台
 .venv/bin/python -m pytest -q                             # 框架回归
 ```
 

@@ -9,3 +9,6 @@ artifacts/
 evals/evals.db*
 evals/workspaces/
 evals/runs/
+
+knowledge/
+var/

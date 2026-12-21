@@ -1,0 +1,105 @@
+# 本地知识库、Agent 执行诊断与 Web 工作台
+
+参考 `fe2-remastered`（自主研究工作台：Problem 时间线、证据账本、SQLite 持久化、中文深色工作台 UI）设计。
+
+## 1. 本地知识库（不进 git）
+
+不同项目有不同的芯片架构、地址映射表、寄存器定义、测试点与模块文档。这些内容放在本地
+`knowledge/<project>/` 目录，**已在 `.gitignore` 中排除，不提交到 git**。
+
+```bash
+.venv/bin/python -m fpga_autotest knowledge init knowledge/1650L_1920
+.venv/bin/python -m fpga_autotest knowledge show
+.venv/bin/python -m fpga_autotest knowledge search DPM
+.venv/bin/python -m fpga_autotest knowledge resolve 'PPU_CPU_ATS_BASE[0]+0x3300'
+```
+
+目录结构：
+
+```
+knowledge/<project>/
+├── project.yaml        # 芯片架构、核数、产品、说明
+├── address_map.yaml    # 命名地址块：name/base/stride/count/aliases/description
+├── registers.yaml      # 寄存器：name/base/offset/access/description/fields/aliases
+├── testpoints.yaml     # 测试点 / 用例表单行 / 预期
+└── docs/*.md           # 模块说明文档
+```
+
+`framework/knowledge.py` 提供：
+
+- `KnowledgeBase.load(dir)`、`summary()`、`search(query)`
+- `resolve_address("PPU_CPU_ATS_BASE[0]+0x3300")` → 绝对地址
+- `find_register(name_or_offset)`、`register_address(reg, index=...)`
+- `prompt_context(query=...)`：给 Agent 的紧凑上下文
+
+不同芯片项目只需维护各自的知识库目录，用例生成、校验方式与 Agent 诊断都会读取它。
+
+## 2. Agent 执行与失败定位
+
+```bash
+.venv/bin/python -m fpga_autotest agent run --sim --knowledge knowledge/1650L_1920
+.venv/bin/python -m fpga_autotest agent run --sim --cases DVFS_DFS_001 TEMP_INJ_001
+.venv/bin/python -m fpga_autotest agent runs
+.venv/bin/python -m fpga_autotest agent show [RUN_ID]
+```
+
+流程：
+
+1. 逐用例执行（复用 `framework/engine.py`），实时记录 `agent_events` 时间线：
+   `run_start → case_start → case_pass/case_fail → diagnosis_start → diagnosis → knowledge → probe → tool_call/llm → diagnosis_result → run_finish`。
+2. 用例失败时运行诊断：
+   - **规则 + 探针**（始终可用）：按错误签名分类（连接失败/超时/命令不存在/[ERR]/断言不匹配），
+     检索知识库，执行只读探针（`cur_freq` 等），给出假设、证据、建议与置信度。
+   - **LLM 工具循环**（配置了 `llm` 时）：OpenAI-compatible `/chat/completions`，最多 8 步，
+     Agent 可调用只读工具 `run_command`（仅允许只读前缀）、`search_knowledge`、
+     `resolve_address`、`read_knowledge_doc`、`read_case_source`，最后输出结构化 JSON 结论。
+     LLM 不可用/调用失败时自动回退到规则诊断，不中断执行。
+3. 运行结束生成最终分析：通过数、每个失败用例的根因与建议。
+
+配置（`configs/*.json`）：
+
+```json
+"llm": {
+  "base_url": "http://host:8000/v1",
+  "model": "Qwen2.5-72B-Instruct",
+  "api_key": "",
+  "temperature": 0.1,
+  "timeout": 60,
+  "enabled": true
+}
+```
+
+运行数据（不提交到 git，`.gitignore` 已排除 `var/`）：`var/agent/agent.db`，表
+`agent_runs` / `agent_cases` / `agent_events`。
+
+## 3. Web 工作台
+
+```bash
+.venv/bin/python -m fpga_autotest web --port 8080 --knowledge knowledge/1650L_1920
+# 浏览器打开 http://127.0.0.1:8080
+```
+
+纯标准库 HTTP 服务（无额外依赖），单页中文深色 UI，展示：
+
+- **运行记录列表** + 运行状态/结论徽标
+- **进度条与统计**：完成数/总数、通过/失败数
+- **用例执行情况**：逐用例状态、耗时、检查点通过数、诊断摘要
+- **用例详情**：错误、检查点表（步骤/预期/实际/结果）、问题定位（根因、假设与建议、现场探针、知识库命中、定位思路）
+- **执行与定位时间线**：按序号展示所有事件（含探针、知识库检索、LLM 工具调用）
+- **侧栏操作**：勾选用例、选择模拟器/真实目标、启动运行、取消运行、知识库检索
+
+API：
+
+| 方法 | 路径 | 说明 |
+| :--- | :--- | :--- |
+| GET | `/api/health` | 健康检查 |
+| GET | `/api/cases` | 已注册用例 |
+| GET | `/api/knowledge/summary` | 知识库摘要 |
+| GET | `/api/knowledge/search?q=` | 知识库检索 |
+| POST | `/api/agent/run` | 启动后台 Agent 运行 `{"cases": [...], "sim": true}` |
+| GET | `/api/agent/runs` | 运行列表 |
+| GET | `/api/agent/runs/<id>` | 运行详情（run + cases + events） |
+| GET | `/api/agent/runs/<id>/stream` | SSE 实时事件流 |
+| POST | `/api/agent/runs/<id>/cancel` | 取消运行 |
+
+Web 数据默认在 `var/web/agent.db`（`--data-dir` 可改）。
