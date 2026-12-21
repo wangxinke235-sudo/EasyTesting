@@ -142,10 +142,12 @@ class AgentRunner:
             "error": result.error,
             "checks": result.checks,
             "diagnosis": diagnosis_dict,
+            "log_events": result.log_events,
         }
         self.case_results.append(case_entry)
         self.store.upsert_case(self.run_id, name, seq, status, result.duration_s,
-                               result.error, result.checks, diagnosis_dict)
+                               result.error, result.checks, diagnosis_dict,
+                               logs=result.log_events)
 
     async def _diagnose(self, cls: Type[TestCase], result: Any, name: str) -> dict[str, Any]:
         from ..cases import registry as case_registry

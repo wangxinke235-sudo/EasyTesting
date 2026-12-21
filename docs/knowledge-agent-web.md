@@ -84,7 +84,7 @@ uv run fpga-autotest web --port 8080 --knowledge workspace/projects/<project>/kn
 - **运行记录列表** + 运行状态/结论徽标
 - **进度条与统计**：完成数/总数、通过/失败数
 - **用例执行情况**：逐用例状态、耗时、检查点通过数、诊断摘要
-- **用例详情**：错误、检查点表（步骤/预期/实际/结果）、问题定位（根因、假设与建议、现场探针、知识库命中、定位思路）
+- **用例详情**：错误、检查点表（步骤/预期/实际/结果）、执行日志（逐条带时间戳/级别/命令回显，可按“全部/检查点/日志/定位”分页查看并下载纯文本日志）、问题定位（根因、假设与建议、现场探针、知识库命中、定位思路）
 - **执行与定位时间线**：按序号展示所有事件（含探针、知识库检索、LLM 工具调用）
 - **侧栏操作**：勾选用例、选择模拟器/真实目标、启动运行、取消运行、知识库检索
 
@@ -98,7 +98,8 @@ API：
 | GET | `/api/knowledge/search?q=` | 知识库检索 |
 | POST | `/api/agent/run` | 启动后台 Agent 运行 `{"cases": [...], "sim": true}` |
 | GET | `/api/agent/runs` | 运行列表 |
-| GET | `/api/agent/runs/<id>` | 运行详情（run + cases + events） |
+| GET | `/api/agent/runs/<id>` | 运行详情（run + cases + events，cases 内含 `logs` 日志事件） |
+| GET | `/api/agent/runs/<id>/cases/<name>/logs` | 单用例纯文本日志 |
 | GET | `/api/agent/runs/<id>/stream` | SSE 实时事件流 |
 | POST | `/api/agent/runs/<id>/cancel` | 取消运行 |
 

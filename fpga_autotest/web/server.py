@@ -7,7 +7,8 @@ Endpoints:
   GET  /api/knowledge/summary
   GET  /api/knowledge/search?q=
   GET  /api/agent/runs            -> run list
-  GET  /api/agent/runs/<id>       -> run + cases + events
+  GET  /api/agent/runs/<id>       -> run + cases + events (cases include log events)
+  GET  /api/agent/runs/<id>/cases/<name>/logs -> plain-text case log
   GET  /api/agent/runs/<id>/stream-> SSE of events (polling store)
   POST /api/agent/run             -> {"cases": [...]?, "sim": bool?} start background run
   POST /api/agent/runs/<id>/cancel
@@ -192,6 +193,26 @@ def _make_handler(service: AgentService):
                 return
             if path == "/api/agent/runs":
                 self._send_json({"runs": service.store.list_runs()})
+                return
+            if path.startswith("/api/agent/runs/") and "/cases/" in path and path.endswith("/logs"):
+                rest = path[len("/api/agent/runs/"):-len("/logs")]
+                run_id, _, case_name = rest.partition("/cases/")
+                logs = service.store.get_case_logs(run_id, case_name)
+                if logs is None:
+                    self._send_json({"error": "case not found"}, 404)
+                    return
+                lines = []
+                for ev in logs:
+                    ts = (ev.get("ts") or "")[11:23]
+                    level = str(ev.get("level", "info")).upper()
+                    lines.append(f"[{ts}] {level:5s} {ev.get('message', '')}")
+                body = "\n".join(lines).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Disposition", f'inline; filename="{case_name}.log"')
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
                 return
             if path.startswith("/api/agent/runs/") and path.endswith("/stream"):
                 run_id = path[len("/api/agent/runs/"):-len("/stream")]

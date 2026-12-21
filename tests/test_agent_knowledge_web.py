@@ -322,3 +322,30 @@ def test_web_api_cases_knowledge_and_run(web_server) -> None:
     assert any(r["run_id"] == run_id for r in runs)
     html = s.get(f"{base}/", timeout=5).text
     assert "FPGA 自动化测试工作台" in html
+
+
+def test_case_logs_endpoint_and_detail(web_server, tmp_path: Path) -> None:
+    base, service = web_server
+    s = requests.Session()
+    s.trust_env = False
+    resp = s.post(f"{base}/api/agent/run",
+                  json={"cases": ["LOCAL_STATUS"], "sim": True}, timeout=5)
+    assert resp.status_code == 202
+    run_id = resp.json()["run_id"]
+    deadline = time.time() + 30
+    data = None
+    while time.time() < deadline:
+        data = s.get(f"{base}/api/agent/runs/{run_id}", timeout=5).json()
+        if data["run"].get("finished_at"):
+            break
+        time.sleep(0.3)
+    assert data and data["cases"], "run did not produce a case result"
+    case = data["cases"][0]
+    assert isinstance(case.get("logs"), list) and case["logs"], "case logs missing from detail API"
+    assert any(ev.get("message") for ev in case["logs"])
+
+    log_resp = s.get(f"{base}/api/agent/runs/{run_id}/cases/{case['case_name']}/logs", timeout=5)
+    assert log_resp.status_code == 200
+    assert "cur_freq" in log_resp.text or "PASSED" in log_resp.text or ">>>" in log_resp.text
+    missing = s.get(f"{base}/api/agent/runs/{run_id}/cases/NOPE/logs", timeout=5)
+    assert missing.status_code == 404

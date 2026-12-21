@@ -104,11 +104,11 @@ class TestEngine:
             f"[{case_id}] {name} -> {status} ({duration}s, "
             f"{sum(1 for r in checks.results if r.passed)}/{len(checks.results)} checks passed)",
         )
-        step_messages = [
-            str(ev.get("message", ""))
-            for ev in self.logger.since(event_mark)
-            if ev.get("kind") in ("step", "info", "warn", "error")
+        case_events = [
+            ev for ev in self.logger.since(event_mark)
+            if ev.get("kind") in ("step", "info", "warn", "error", "pass", "fail")
         ]
+        step_messages = [str(ev.get("message", "")) for ev in case_events]
         result = CaseResult(
             case_id=case_id,
             name=name,
@@ -120,6 +120,7 @@ class TestEngine:
             started_at=started,
             steps=step_messages,
             attempts=attempt,
+            log_events=case_events,
         )
         self._write_case_result(result)
         return result

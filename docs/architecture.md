@@ -60,7 +60,7 @@ evals/                         # eval run
 ├── workspaces/<run_id>/...    # 用例执行日志
 └── runs/<run_id>/report.{json,md}
 
-var/agent/agent.db             # agent run（runs / cases / events 三表）
+var/agent/agent.db             # agent run（runs / cases / events 三表；cases 含逐用例 logs）
 var/web/agent.db               # web 工作台使用的同一结构
 
 workspace/                     # 未跟踪的项目工作区（gitignored）

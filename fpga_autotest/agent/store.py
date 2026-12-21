@@ -2,7 +2,7 @@
 
 Tables:
   agent_runs(run_id PK, started_at, finished_at, status, verdict, final_analysis, meta)
-  agent_cases(run_id, case_name, seq, status, duration_s, error, checks, diagnosis, PK(run_id, case_name))
+  agent_cases(run_id, case_name, seq, status, duration_s, error, checks, diagnosis, logs, PK(run_id, case_name))
   agent_events(id PK, run_id, seq, ts, kind, title, detail, data)
 """
 from __future__ import annotations
@@ -60,6 +60,7 @@ class AgentStore:
                 error TEXT,
                 checks TEXT,
                 diagnosis TEXT,
+                logs TEXT,
                 PRIMARY KEY (run_id, case_name)
             );
             CREATE TABLE IF NOT EXISTS agent_events (
@@ -75,6 +76,10 @@ class AgentStore:
             CREATE INDEX IF NOT EXISTS idx_agent_events_run ON agent_events(run_id, seq);
             """
         )
+        # migrate older databases that predate per-case log capture
+        cols = {row[1] for row in self._conn.execute("PRAGMA table_info(agent_cases)")}
+        if "logs" not in cols:
+            self._conn.execute("ALTER TABLE agent_cases ADD COLUMN logs TEXT")
         self._conn.commit()
 
     # ---- runs -----------------------------------------------------------
@@ -114,17 +119,27 @@ class AgentStore:
     def upsert_case(self, run_id: str, case_name: str, seq: int, status: str,
                     duration_s: float = 0.0, error: str | None = None,
                     checks: dict[str, Any] | None = None,
-                    diagnosis: dict[str, Any] | None = None) -> None:
+                    diagnosis: dict[str, Any] | None = None,
+                    logs: list[dict[str, Any]] | None = None) -> None:
         with self._conn:
             self._conn.execute(
-                "INSERT INTO agent_cases(run_id, case_name, seq, status, duration_s, error, checks, diagnosis) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                "INSERT INTO agent_cases(run_id, case_name, seq, status, duration_s, error, checks, diagnosis, logs) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(run_id, case_name) DO UPDATE SET status=excluded.status, "
                 "duration_s=excluded.duration_s, error=excluded.error, checks=excluded.checks, "
-                "diagnosis=excluded.diagnosis",
+                "diagnosis=excluded.diagnosis, logs=excluded.logs",
                 (run_id, case_name, seq, status, duration_s, error,
-                 _dumps(checks or {}), _dumps(diagnosis) if diagnosis is not None else None),
+                 _dumps(checks or {}), _dumps(diagnosis) if diagnosis is not None else None,
+                 _dumps(logs or [])),
             )
+
+    def get_case_logs(self, run_id: str, case_name: str) -> list[dict[str, Any]] | None:
+        row = self._conn.execute(
+            "SELECT logs FROM agent_cases WHERE run_id=? AND case_name=?", (run_id, case_name)
+        ).fetchone()
+        if row is None:
+            return None
+        return json.loads(row["logs"] or "[]")
 
     def get_cases(self, run_id: str) -> list[dict[str, Any]]:
         rows = self._conn.execute(
@@ -135,6 +150,7 @@ class AgentStore:
             d = dict(row)
             d["checks"] = json.loads(d.get("checks") or "{}")
             d["diagnosis"] = json.loads(d["diagnosis"]) if d.get("diagnosis") else None
+            d["logs"] = json.loads(d.get("logs") or "[]")
             out.append(d)
         return out
 

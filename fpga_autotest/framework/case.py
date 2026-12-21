@@ -157,6 +157,7 @@ class CaseResult:
     steps: list[str] = field(default_factory=list)
     started_at: str = ""
     attempts: int = 1
+    log_events: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -170,4 +171,5 @@ class CaseResult:
             "started_at": self.started_at,
             "attempts": self.attempts,
             "steps": self.steps,
+            "log_events": self.log_events,
         }

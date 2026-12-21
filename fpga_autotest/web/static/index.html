@@ -113,6 +113,14 @@
   .case-pick label:hover { background: var(--surface-2); }
   .kb-stat { font-size: 12px; color: var(--muted); }
   .kb-hit { border-bottom: 1px solid var(--border); padding: 6px 0; font-size: 12px; }
+  .log-view { max-height: 420px; overflow-y: auto; background: var(--bg); border: 1px solid var(--border); padding: 8px 10px; }
+  .log-line { font-family: var(--mono); font-size: 12px; white-space: pre-wrap; word-break: break-word; line-height: 1.45; }
+  .log-line .lvl { display: inline-block; width: 44px; color: var(--muted); }
+  .log-line.warn .msg { color: var(--warn); }
+  .log-line.error .msg { color: var(--err); }
+  .log-line.step .msg { color: var(--accent); }
+  .tabs { display: flex; gap: 4px; margin: 10px 0 8px; }
+  .tabs button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
   .kb-hit .kind { color: var(--accent); font-family: var(--mono); margin-right: 6px; }
 </style>
 </head>
@@ -360,6 +368,7 @@ function renderCases() {
   panel.querySelectorAll(".case-row[data-case]").forEach(row => {
     row.addEventListener("click", () => {
       state.selectedCase = row.dataset.case;
+      state.caseTab = "all";
       renderCases(); renderCaseDetail();
     });
   });
@@ -373,17 +382,38 @@ function renderCaseDetail() {
   const c = (d.cases || []).find(x => x.case_name === state.selectedCase);
   if (!c) { panel.style.display = "none"; h2.style.display = "none"; return; }
   panel.style.display = "block"; h2.style.display = "block";
+  const activeTab = state.caseTab || "all";
   const ck = c.checks || {};
   const checks = ck.checks || [];
   const diag = c.diagnosis;
+  const logs = Array.isArray(c.logs) ? c.logs : [];
   let html = `<div class="toolbar">
       <strong class="mono">${esc(c.case_name)}</strong>
       <span class="pill ${esc(c.status)}">${esc(c.status)}</span>
       <span class="mono" style="color:var(--muted)">${Number(c.duration_s || 0).toFixed(2)}s</span>
+      <div class="spacer" style="flex:1"></div>
+      <a class="mono" style="color:var(--muted)" href="/api/agent/runs/${encodeURIComponent(d.run.run_id)}/cases/${encodeURIComponent(c.case_name)}/logs" target="_blank">下载日志</a>
+    </div>
+    <div class="tabs">
+      <button data-tab="all" class="${activeTab === "all" ? "active" : ""}">全部</button>
+      <button data-tab="checks" class="${activeTab === "checks" ? "active" : ""}">验证检查点 (${checks.length})</button>
+      <button data-tab="logs" class="${activeTab === "logs" ? "active" : ""}">执行日志 (${logs.length})</button>
+      <button data-tab="diag" class="${activeTab === "diag" ? "active" : ""}">问题定位${diag ? "" : "（无）"}</button>
     </div>`;
   if (c.error) html += `<div class="panel" style="border-color:var(--err);margin:8px 0"><div style="color:var(--err);font-weight:600">错误</div><div class="mono">${esc(c.error)}</div></div>`;
-  if (checks.length) {
-    html += `<table class="checks"><thead><tr><th>步骤</th><th>检查点</th><th>预期</th><th>实际</th><th>结果</th><th>说明</th></tr></thead><tbody>` +
+  if ((activeTab === "all" || activeTab === "logs") && logs.length) {
+    const logHtml = logs.map(ev => {
+      const lvl = String(ev.level || "info").toLowerCase();
+      const kind = String(ev.kind || "");
+      const ts = String(ev.ts || "").slice(11, 23);
+      return `<div class="log-line ${esc(lvl)} ${esc(kind)}"><span class="lvl">${esc(ts)}</span><span class="msg">${esc(ev.message ?? "")}</span></div>`;
+    }).join("");
+    html += `<h2>执行日志</h2><div class="log-view">${logHtml}</div>`;
+  } else if ((activeTab === "all" || activeTab === "logs") && !logs.length) {
+    html += `<h2>执行日志</h2><div class="empty">暂无日志（历史运行或未捕获日志）</div>`;
+  }
+  if ((activeTab === "all" || activeTab === "checks") && checks.length) {
+    html += `<h2>验证检查点</h2><table class="checks"><thead><tr><th>步骤</th><th>检查点</th><th>预期</th><th>实际</th><th>结果</th><th>说明</th></tr></thead><tbody>` +
       checks.map(chk => `<tr>
         <td class="mono">${esc(chk.step || "")}</td>
         <td>${esc(chk.name || "")}</td>
@@ -393,7 +423,7 @@ function renderCaseDetail() {
         <td>${esc(chk.detail || "")}</td>
       </tr>`).join("") + `</tbody></table>`;
   }
-  if (diag) {
+  if (diag && (activeTab === "all" || activeTab === "diag")) {
     html += `<h2>问题定位</h2>`;
     html += `<div class="kv">
       <div class="k">根因</div><div>${esc(diag.root_cause || "-")}</div>
@@ -401,7 +431,7 @@ function renderCaseDetail() {
       <div class="k">定位方式</div><div>${diag.llm_used ? "LLM Agent" + (diag.llm_error ? "（回退规则： " + esc(diag.llm_error) + "）" : "") : "规则 + 探针（未配置/未启用 LLM）"}</div>
     </div>`;
     if ((diag.hypotheses || []).length) {
-      html += `<h2>假设与建议</h2>` + diag.hypotheses.map((h, i) => `
+      html += `<h2>假设与建议</h2>` + diag.hypotheses.map(h => `
         <div class="kb-hit">
           <div><span class="kind">[${esc(h.confidence || "medium")}]</span><strong>${esc(h.cause || "")}</strong></div>
           <div class="mono" style="color:var(--muted);margin-top:2px">证据：${esc(h.evidence || "")}</div>
@@ -421,6 +451,12 @@ function renderCaseDetail() {
     }
   }
   panel.innerHTML = html;
+  panel.querySelectorAll(".tabs button").forEach(btn => {
+    btn.addEventListener("click", () => {
+      state.caseTab = btn.dataset.tab;
+      renderCaseDetail();
+    });
+  });
 }
 
 function renderTimeline() {
