@@ -26,7 +26,14 @@ class FirmwareConfig:
     artifacts_dir: str = "artifacts"
     load_addr: str = "0x20000000"
     skip_build: bool = False
-
+    # Real-FPGA flash: upload image over FTP, then load it from the console.
+    # `load_command` may use {remote}, {addr}, {size}, {sha256} placeholders.
+    remote_dir: str = "/home/ftpuser"
+    remote_name: str = ""
+    load_command: str = ""
+    verify_command: str = ""
+    load_timeout: int = 120
+    verify_expect: str = ""
 
 @dataclass
 class PlatformConfig:

@@ -42,6 +42,13 @@ class StepLogger:
 
     def step(self, message: str) -> None:
         self.event("info", "step", message)
+    def snapshot(self) -> int:
+        """Return the current event count for per-case step slicing."""
+        return len(self._events)
+
+    def since(self, index: int) -> list[dict[str, Any]]:
+        """Return events recorded after `index`."""
+        return list(self._events[index:])
 
     def info(self, message: str, **extra: Any) -> None:
         self.event("info", "info", message, **extra)
@@ -149,6 +156,7 @@ class CaseResult:
     error: Optional[str] = None
     steps: list[str] = field(default_factory=list)
     started_at: str = ""
+    attempts: int = 1
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -160,4 +168,6 @@ class CaseResult:
             "checks": self.checks,
             "error": self.error,
             "started_at": self.started_at,
+            "attempts": self.attempts,
+            "steps": self.steps,
         }

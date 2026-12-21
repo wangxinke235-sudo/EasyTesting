@@ -34,6 +34,7 @@ from .cases.thermal import (
 from .framework.config import PlatformConfig
 from .framework.engine import TestEngine
 from .framework.firmware import FirmwareWorkflow
+from .framework.form import build_scripted_cases, load_form, render_plan
 from .framework.report import write_reports
 from .sim.server import SimServer
 
@@ -56,7 +57,14 @@ def _load_config(path: str | None) -> tuple[PlatformConfig, Path]:
 
 async def _run(args: argparse.Namespace) -> int:
     cfg, _ = _load_config(args.config)
-    cases = [CASE_BY_NAME[n] for n in args.cases] if args.cases else ALL_CASES
+    if getattr(args, "form", None):
+        form_cases = build_scripted_cases(load_form(args.form))
+        if not form_cases:
+            print(f"No runnable cases (with commands) found in form: {args.form}")
+            return 1
+        cases = form_cases
+    else:
+        cases = [CASE_BY_NAME[n] for n in args.cases] if args.cases else ALL_CASES
     if args.tag:
         cases = [c for c in cases if args.tag in c.tags]
     run_root = Path(args.out) if args.out else Path("runs")
@@ -113,10 +121,18 @@ def main(argv: list[str] | None = None) -> int:
     p_run = sub.add_parser("run", help="run test cases")
     p_run.add_argument("--config", default=None)
     p_run.add_argument("--cases", nargs="*", default=None, help="case names")
+    p_run.add_argument("--form", default=None, help="run cases generated from a case form")
     p_run.add_argument("--tag", default=None, help="run cases with this tag")
     p_run.add_argument("--sim", action="store_true", help="force local simulator")
     p_run.add_argument("--out", default=None, help="run output root (default: runs)")
     p_run.set_defaults(func=lambda a: asyncio.run(_run(a)))
+
+    p_form = sub.add_parser("form", help="parse a case form into a verification plan and case skeletons")
+    p_form.add_argument("form_path", help="case form file (.md/.csv/.yaml/.json)")
+    p_form.add_argument("--doc", default=None, help="module documentation markdown to append as context")
+    p_form.add_argument("--plan-out", default=None, help="write the generated verification plan here")
+    p_form.add_argument("--list", action="store_true", help="list parsed case ids and skip plan output")
+    p_form.set_defaults(func=_form)
 
     p_build = sub.add_parser("build", help="build the 1650L_1920 firmware")
     p_build.add_argument("--config", default=None)
@@ -138,6 +154,27 @@ def main(argv: list[str] | None = None) -> int:
 def _list(args: argparse.Namespace) -> int:
     for c in ALL_CASES:
         print(f"{c.name:22s} [{','.join(c.tags)}] {c.title}")
+    return 0
+
+
+def _form(args: argparse.Namespace) -> int:
+    cases = load_form(args.form_path)
+    if args.list:
+        for c in cases:
+            cmds = len(c.commands)
+            print(f"{c.id:24s} [{c.module or '-'}] {c.title}  ({cmds} cmd)")
+        return 0
+    doc = ""
+    if args.doc:
+        doc = Path(args.doc).read_text(encoding="utf-8")
+    plan = render_plan(cases, module_doc=doc, source=args.form_path)
+    if args.plan_out:
+        out = Path(args.plan_out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(plan, encoding="utf-8")
+        print(f"Plan written: {out}")
+    else:
+        print(plan)
     return 0
 
 

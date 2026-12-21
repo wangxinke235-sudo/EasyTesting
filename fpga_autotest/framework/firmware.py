@@ -72,7 +72,8 @@ class FirmwareWorkflow:
         return FirmwareImage(p, len(data), sha)
 
     # ---- flash -----------------------------------------------------------
-    async def flash(self, target: TargetMachine, image: FirmwareImage | None = None) -> dict[str, Any]:
+    async def flash(self, target: TargetMachine, image: FirmwareImage | None = None,
+                    *, ftp: dict[str, str] | None = None) -> dict[str, Any]:
         img = image or self.verify_artifact()
         # Simulated target supports a control channel; real FPGA uses FTP+load command.
         info = await target.run_command("simctl info", timeout=5)
@@ -86,10 +87,71 @@ class FirmwareWorkflow:
             if str(img.size) not in line or img.sha256[:16] not in line:
                 raise FirmwareError(f"flash readback mismatch: {line}")
             return {"mode": "sim", "path": str(img.path), "size": img.size, "sha256": img.sha256, "readback": line}
-        raise FirmwareError(
-            "real FPGA flashing requires board-specific loader (FTP + console load address); "
-            "configure a flash command in target config"
+        return await self._flash_real(target, img, ftp or {})
+
+    async def _flash_real(self, target: TargetMachine, img: FirmwareImage,
+                          ftp: dict[str, str]) -> dict[str, Any]:
+        if not ftp.get("host"):
+            raise FirmwareError("real FPGA flash requires ftp.{host,user,passwd} in config")
+        if not self.cfg.load_command:
+            raise FirmwareError(
+                "real FPGA flash requires firmware.load_command "
+                "(placeholders: {remote} {addr} {size} {sha256} {name})"
+            )
+        remote_dir = self.cfg.remote_dir.rstrip("/") or "/"
+        remote_name = self.cfg.remote_name or img.path.name
+        remote = f"{remote_dir}/{remote_name}"
+        await asyncio.to_thread(self._ftp_upload, img.path, remote, ftp)
+        cmd = self.cfg.load_command.format(
+            remote=remote, addr=self.cfg.load_addr, size=img.size, sha256=img.sha256,
+            name=remote_name,
         )
+        out = await target.run_command(cmd, timeout=max(60, self.cfg.load_timeout))
+        if not any(("OK" in l) or ("ok" in l) for l in out):
+            raise FirmwareError(f"console load command failed: {cmd}\n{out}")
+        readback = ""
+        if self.cfg.verify_command:
+            vcmd = self.cfg.verify_command.format(
+                remote=remote, addr=self.cfg.load_addr, size=img.size, sha256=img.sha256,
+            )
+            rb = await target.run_command(vcmd, timeout=30)
+            readback = " | ".join(rb)
+            expect = self.cfg.verify_expect or img.sha256[:16]
+            if expect and expect not in readback:
+                raise FirmwareError(f"flash readback mismatch: expected {expect!r}, got {readback!r}")
+        return {
+            "mode": "fpga", "path": str(img.path), "remote": remote,
+            "size": img.size, "sha256": img.sha256,
+            "addr": self.cfg.load_addr, "readback": readback,
+        }
+
+    @staticmethod
+    def _ftp_upload(local: Path, remote: str, ftp: dict[str, str]) -> None:
+        from ftplib import FTP, error_perm
+        host = ftp.get("host", "")
+        port = int(ftp.get("port", 21) or 21)
+        user = ftp.get("user", "anonymous")
+        passwd = ftp.get("passwd", "")
+        remote_dir, _, remote_file = remote.rpartition("/")
+        conn = FTP()
+        try:
+            conn.connect(host, port, timeout=30)
+            conn.login(user, passwd)
+            if remote_dir:
+                try:
+                    conn.cwd(remote_dir)
+                except error_perm:
+                    conn.mkd(remote_dir)
+                    conn.cwd(remote_dir)
+            with local.open("rb") as fp:
+                conn.storbinary(f"STOR {remote_file}", fp)
+        except Exception as exc:  # noqa: BLE001
+            raise FirmwareError(f"FTP upload to {host}{remote} failed: {exc}") from exc
+        finally:
+            try:
+                conn.quit()
+            except Exception:
+                pass
 
     # ---- reset -----------------------------------------------------------
     async def reset(self, target: TargetMachine, reset_url: str = "", timeout: int = 60) -> bool:

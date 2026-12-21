@@ -39,8 +39,37 @@ uv venv .venv && uv pip install --python .venv/bin/python -e . pytest pytest-asy
 .venv/bin/python -m pytest -q                          # 框架回归
 ```
 
-运行产物位于 `runs/<run_id>/`：`run.log`、`report.json`、`report.md`、`<case>/targets/*.log`。
+运行产物位于 `runs/<run_id>/`：`run.log`、`report.json`、`report.md`、
+`<case>/result.json`、`<case>/targets/*.log`。
 
+## 用例表单 → 验证方案 / 用例执行
+
+`framework/form.py` + `form` / `run --form` 子命令支持只给“用例表单 + 模块说明文档”：
+
+```bash
+.venv/bin/python -m fpga_autotest form examples/case_form_sample.md --list
+.venv/bin/python -m fpga_autotest form examples/case_form_sample.md \
+    --doc 模块说明.md --plan-out plan.md          # 生成 Markdown 验证方案
+.venv/bin/python -m fpga_autotest run --sim --form examples/case_form_sample.md
+```
+
+支持 `.md`（首个含 `id` 列表头的表格）、`.csv`、`.yaml`/`.yml`、`.json`。
+列：`id, module, title, preconditions, steps, commands, expected, tags, timeout`。
+`commands` 用 `;` 或换行分隔；每条命令可写 `命令 => 期望`：
+`期望` 为普通文本（回复必须包含）、`re:<正则>`（正则匹配）、`not:<文本>`（不得出现）。
+带 `commands` 的行生成可执行用例；无 `commands` 的行（人工项）只进入验证方案。
+模块说明文档通过 `--doc` 附加到验证方案中。
+
+## 执行引擎选项
+
+`configs/*.json` 的 `case_options` 支持：
+
+- `{"<CASE_NAME>": {"retries": 2}}` 或全局 `{"retries": 1}`：失败/错误/超时后重跑
+- `{"fail_fast": true}`：首个非通过用例后停止
+- `{"skip_run": true}`（或按用例）：只跑 setup/teardown
+
+每个用例结果写入 `<run_dir>/<case>/result.json`，包含 `attempts` 与 `steps`，
+并汇入 `report.json` 和 `report.md` 的步骤日志段。
 ## 本地固件模拟器
 
 `fpga_autotest/sim` 实现 1650L_1920 固件 shell 子集，输出格式对齐固件源码：
@@ -63,7 +92,9 @@ uv venv .venv && uv pip install --python .venv/bin/python -e . pytest pytest-asy
 1. `build()`：`make -C build DEFCONFIG=1650L_1920_FPGA_defconfig defconfig` + `make -C build -j2`，
    校验 `out/KP920G_IPU.bin`（262144 B，SHA-256）。
    固件构建串行执行（共享 `out/`，禁止并行）。
-2. `flash()`：模拟器走 `simctl load` + `simctl info` 回读校验；真实 FPGA 预留 FTP/串口加载接口。
+2. `flash()`：模拟器走 `simctl load` + `simctl info` 回读校验；真实 FPGA 走
+   `ftp` 上传 + `firmware.load_command` 串口加载 + `firmware.verify_command`
+   回读（占位符 `{remote} {addr} {size} {sha256} {name}`）。
 3. `reset()`：优先 `reset_url` HTTP 钩子；否则发 `reboot` 并等待提示符。
 
 ## 1650L 固件修改（LowPower 仓库）
@@ -101,3 +132,17 @@ uv venv .venv && uv pip install --python .venv/bin/python -e . pytest pytest-asy
 复制 `configs/local.json` 为 `configs/hw.json`，修改 `targets.ipu.conn.host/port`、
 `idle_resp`（同固件提示符）、`send_chunk_size`（串口通常 4~8）、`send_chunk_delay` 与 `sim.autostart=false`，
 然后 `python -m fpga_autotest run --config configs/hw.json`。
+
+真实 FPGA 烧写需在配置中补齐：
+
+```json
+"ftp": {"host": "10.0.0.1", "user": "ftpuser", "passwd": "p"},
+"firmware": {
+  "remote_dir": "/home/ftpuser",
+  "load_addr": "0x20000000",
+  "load_command": "loadfile {remote} {addr}",
+  "verify_command": "md {addr}",
+  "verify_expect": "<镜像 SHA-256 前缀>",
+  "load_timeout": 120
+}
+```

@@ -71,14 +71,15 @@ def _render_markdown(summary: dict[str, Any]) -> str:
         "",
         "## 用例结果",
         "",
-        "| Case | Name | Status | Duration | Checks | Started |",
-        "| :--- | :--- | :--- | ---: | ---: | :--- |",
+        "| Case | Name | Status | Attempts | Duration | Checks | Started |",
+        "| :--- | :--- | :--- | ---: | ---: | ---: | :--- |",
     ]
     for c in summary["cases"]:
         ck = c["checks"]
         lines.append(
             f"| `{c['case_id']}` | {c['name']} — {c['title']} | **{c['status'].upper()}** | "
-            f"{c['duration_s']}s | {ck.get('passed', 0)}/{ck.get('total', 0)} | {c['started_at']} |"
+            f"{c.get('attempts', 1)} | {c['duration_s']}s | "
+            f"{ck.get('passed', 0)}/{ck.get('total', 0)} | {c['started_at']} |"
         )
 
     for c in summary["cases"]:
@@ -86,7 +87,8 @@ def _render_markdown(summary: dict[str, Any]) -> str:
             "",
             f"### {c['name']} — {c['title']}",
             "",
-            f"- 状态：**{c['status'].upper()}**；耗时：{c['duration_s']}s；日志目录：`{c['log_dir']}`",
+            f"- 状态：**{c['status'].upper()}**；尝试次数：{c.get('attempts', 1)}；"
+            f"耗时：{c['duration_s']}s；日志目录：`{c['log_dir']}`",
         ]
         if c.get("error"):
             lines.append(f"- 错误：`{c['error']}`")
@@ -103,9 +105,12 @@ def _render_markdown(summary: dict[str, Any]) -> str:
                     f"| {chk.get('step', '')} | {chk['name']} | `{chk.get('expected')}` | "
                     f"`{chk.get('actual')}` | {mark} | {chk.get('detail', '')} |"
                 )
+        steps = c.get("steps") or []
         lines += ["", "#### 步骤日志", "", "```text"]
-        run_log = Path(c["log_dir"]).parent.parent / "run.log"
-        # run.log is shared; pull events whose message references this case id.
-        lines.append(f"见 {run_log} 与 {c['log_dir']} 下各串口日志")
+        if steps:
+            lines += steps
+        else:
+            run_log = Path(c["log_dir"]).parent.parent / "run.log"
+            lines.append(f"见 {run_log} 与 {c['log_dir']} 下各串口日志")
         lines.append("```")
     return "\n".join(lines) + "\n"
