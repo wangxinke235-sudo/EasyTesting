@@ -79,7 +79,7 @@ uv run fpga-autotest web --port 8080 --knowledge workspace/projects/<project>/kn
 # 浏览器打开 http://127.0.0.1:8080
 ```
 
-纯标准库 HTTP 服务（无额外依赖），单页中文深色 UI，展示：
+纯标准库 HTTP 服务（无额外依赖），单页中文红白主题 UI，三栏布局（左侧运行与用例、中间运行详情/知识库预览、右侧对话指令），展示：
 
 - **运行记录列表** + 运行状态/结论徽标
 - **进度条与统计**：完成数/总数、通过/失败数
@@ -87,6 +87,8 @@ uv run fpga-autotest web --port 8080 --knowledge workspace/projects/<project>/kn
 - **用例详情**：错误、检查点表（步骤/预期/实际/结果）、执行日志（逐条带时间戳/级别/命令回显，可按“全部/检查点/日志/定位”分页查看并下载纯文本日志）、问题定位（根因、假设与建议、现场探针、知识库命中、定位思路）
 - **执行与定位时间线**：按序号展示所有事件（含探针、知识库检索、LLM 工具调用）
 - **侧栏操作**：勾选用例、选择模拟器/真实目标、启动运行、取消运行、知识库检索
+- **知识库预览**（中间“知识库预览”页签）：文件列表（`project.yaml`/`address_map.yaml`/`registers.yaml`/`testpoints.yaml`/`docs/*.md`），点击预览内容、编辑保存、新建、删除、下载、上传文件
+- **对话指令**（右侧栏）：用自然语言下发命令，支持“运行全部用例 / 运行 <CASE_ID> / 运行 <标签> 用例”“定位 <CASE_ID> / 分析上次失败”“上次运行状态”“查知识库 <关键字>”“帮助”；触发运行后自动切换并实时跟踪该运行。指令先走规则匹配，配置了 `llm` 时未命中可回退 LLM 意图解析
 
 API：
 
@@ -102,5 +104,14 @@ API：
 | GET | `/api/agent/runs/<id>/cases/<name>/logs` | 单用例纯文本日志 |
 | GET | `/api/agent/runs/<id>/stream` | SSE 实时事件流 |
 | POST | `/api/agent/runs/<id>/cancel` | 取消运行 |
+| GET | `/api/knowledge/files` | 知识库文件列表 |
+| GET | `/api/knowledge/file?path=` | 读取文件内容 |
+| GET | `/api/knowledge/download?path=` | 下载文件 |
+| POST | `/api/knowledge/file` | 新建/保存文件 `{"path","content"}` |
+| POST | `/api/knowledge/upload` | 上传文件（multipart：`path` + `file`） |
+| POST | `/api/knowledge/delete` | 删除文件 `{"path"}` |
+| GET | `/api/chat` | 对话历史 |
+| POST | `/api/chat` | 下发指令 `{"message"}`，返回回复与可选 `run_id` |
+| POST | `/api/chat/clear` | 清空对话历史 |
 
 Web 数据默认在 `var/web/agent.db`（`--data-dir` 可改）。

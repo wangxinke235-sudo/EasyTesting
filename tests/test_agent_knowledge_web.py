@@ -349,3 +349,52 @@ def test_case_logs_endpoint_and_detail(web_server, tmp_path: Path) -> None:
     assert "cur_freq" in log_resp.text or "PASSED" in log_resp.text or ">>>" in log_resp.text
     missing = s.get(f"{base}/api/agent/runs/{run_id}/cases/NOPE/logs", timeout=5)
     assert missing.status_code == 404
+
+
+def test_knowledge_file_crud_and_chat(web_server) -> None:
+    base, service = web_server
+    s = requests.Session()
+    s.trust_env = False
+    files = s.get(f"{base}/api/knowledge/files", timeout=5).json()["files"]
+    assert any(f["path"] == "project.yaml" for f in files)
+
+    # create/read/save/delete
+    w = s.post(f"{base}/api/knowledge/file",
+               json={"path": "docs/chat_test.md", "content": "# hello"}, timeout=5)
+    assert w.status_code == 200
+    r = s.get(f"{base}/api/knowledge/file", params={"path": "docs/chat_test.md"}, timeout=5)
+    assert r.json()["content"] == "# hello"
+    dl = s.get(f"{base}/api/knowledge/download", params={"path": "docs/chat_test.md"}, timeout=5)
+    assert dl.status_code == 200 and dl.content == b"# hello"
+    assert s.get(f"{base}/api/knowledge/file", params={"path": "../evil"}, timeout=5).status_code in (400, 404)
+    d = s.post(f"{base}/api/knowledge/delete", json={"path": "docs/chat_test.md"}, timeout=5)
+    assert d.json()["deleted"] is True
+
+    # upload multipart
+    up = s.post(f"{base}/api/knowledge/upload",
+                data={"path": "docs/uploaded.yaml"},
+                files={"file": ("uploaded.yaml", b"key: value\n")}, timeout=5)
+    assert up.status_code == 200
+    got = s.get(f"{base}/api/knowledge/file", params={"path": "docs/uploaded.yaml"}, timeout=5)
+    assert "key: value" in got.json()["content"]
+
+    # chat: help, knowledge, status, run
+    help_res = s.post(f"{base}/api/chat", json={"message": "帮助"}, timeout=5).json()
+    assert help_res["intent"] == "help" and "运行" in help_res["reply"]["content"]
+    kb_res = s.post(f"{base}/api/chat", json={"message": "查知识库 PMC"}, timeout=5).json()
+    assert kb_res["intent"] == "knowledge"
+    st_res = s.post(f"{base}/api/chat", json={"message": "上次运行状态"}, timeout=5).json()
+    assert st_res["intent"] == "status"
+    run_res = s.post(f"{base}/api/chat", json={"message": "运行 LOCAL_STATUS"}, timeout=5).json()
+    assert run_res["intent"] == "run" and run_res.get("run_id")
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        data = s.get(f"{base}/api/agent/runs/{run_res['run_id']}", timeout=5).json()
+        if data["run"].get("finished_at"):
+            break
+        time.sleep(0.2)
+    assert data["run"]["verdict"] == "pass"
+    hist = s.get(f"{base}/api/chat", timeout=5).json()["messages"]
+    assert any(m["role"] == "user" for m in hist) and any(m["role"] == "assistant" for m in hist)
+    assert s.post(f"{base}/api/chat/clear", timeout=5).json()["ok"] is True
+    assert s.get(f"{base}/api/chat", timeout=5).json()["messages"] == []

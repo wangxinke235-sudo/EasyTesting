@@ -12,6 +12,10 @@ Endpoints:
   GET  /api/agent/runs/<id>/stream-> SSE of events (polling store)
   POST /api/agent/run             -> {"cases": [...]?, "sim": bool?} start background run
   POST /api/agent/runs/<id>/cancel
+  GET  /api/chat                  -> chat history
+  POST /api/chat                  -> {"message": "..."} natural-language command
+  POST /api/chat/clear
+  GET  /api/knowledge/files|file|download, POST /api/knowledge/file|upload|delete
 """
 from __future__ import annotations
 
@@ -69,6 +73,72 @@ class AgentService:
         except FileNotFoundError:
             return []
 
+    # ---- knowledge base file management ---------------------------------
+    def knowledge_files(self) -> list[dict[str, Any]]:
+        root = self.knowledge_dir
+        if not root.is_dir():
+            return []
+        out: list[dict[str, Any]] = []
+        for p in sorted(root.rglob("*")):
+            if not p.is_file() or p.name.startswith("."):
+                continue
+            rel = p.relative_to(root).as_posix()
+            st = p.stat()
+            out.append({
+                "path": rel, "name": p.name, "size": st.st_size,
+                "modified": int(st.st_mtime),
+                "group": "docs" if rel.startswith("docs/") else "config",
+            })
+        return out
+
+    def knowledge_path(self, rel: str) -> Path | None:
+        root = self.knowledge_dir.resolve()
+        target = (root / rel).resolve()
+        try:
+            target.relative_to(root)
+        except ValueError:
+            return None
+        if not target.is_file():
+            return None
+        return target
+
+    def knowledge_read(self, rel: str) -> str | None:
+        p = self.knowledge_path(rel)
+        if p is None:
+            return None
+        return p.read_text(encoding="utf-8", errors="replace")
+
+    def knowledge_write(self, rel: str, content: str) -> Path:
+        root = self.knowledge_dir.resolve()
+        root.mkdir(parents=True, exist_ok=True)
+        target = (root / rel).resolve()
+        try:
+            target.relative_to(root)
+        except ValueError as exc:
+            raise ValueError("invalid knowledge path") from exc
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        return target
+
+    def knowledge_upload(self, rel: str, data: bytes) -> Path:
+        root = self.knowledge_dir.resolve()
+        root.mkdir(parents=True, exist_ok=True)
+        target = (root / rel).resolve()
+        try:
+            target.relative_to(root)
+        except ValueError as exc:
+            raise ValueError("invalid knowledge path") from exc
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        return target
+
+    def knowledge_delete(self, rel: str) -> bool:
+        p = self.knowledge_path(rel)
+        if p is None:
+            return False
+        p.unlink()
+        return True
+
     def start_run(self, case_names: list[str] | None = None, *,
                   sim: bool | None = None) -> dict[str, Any]:
         if self._registry is not None:
@@ -114,6 +184,110 @@ class AgentService:
         self._threads[run_id] = t
         t.start()
         return {"run_id": run_id, "cases": [c.name for c in cases]}
+
+    def _case_index(self) -> tuple[list[Any], dict[str, Any], dict[str, list[str]]]:
+        if self._registry is not None:
+            all_cases, by_name = self._registry.cases, self._registry.by_name
+        else:
+            case_registry.reload_registry()
+            all_cases, by_name = case_registry.ALL_CASES, case_registry.CASE_BY_NAME
+        tags: dict[str, list[str]] = {}
+        for cls in all_cases:
+            for tag in getattr(cls, "tags", ()) or ():
+                tags.setdefault(str(tag), []).append(cls.name)
+        return all_cases, by_name, tags
+
+    def handle_chat(self, message: str) -> dict[str, Any]:
+        from ..agent.chat import classify_intent
+        from ..agent.llm import LlmClient, LlmConfig
+        all_cases, by_name, tags = self._case_index()
+        llm_cfg = LlmConfig.from_dict(self.config.llm)
+        llm = LlmClient(llm_cfg) if llm_cfg.usable else None
+        intent = classify_intent(message, list(by_name), tags, llm)
+        user_msg = self.store.add_chat("user", message)
+        reply = intent.reply
+        extra: dict[str, Any] = {"intent": intent.action}
+        if intent.action == "run":
+            names = intent.cases
+            if not intent.cases and intent.tag:
+                names = tags.get(intent.tag, [])
+                if not names:
+                    reply = f"标签 {intent.tag!r} 下没有用例。"
+                    extra["error"] = True
+                else:
+                    reply = f"将运行标签 {intent.tag} 的 {len(names)} 个用例…"
+            if "error" not in extra:
+                started = self.start_run(names or None, sim=True)
+                extra["run_id"] = started["run_id"]
+                extra["cases"] = started["cases"]
+                if not reply:
+                    reply = f"已启动运行 {started['run_id']}（{len(started['cases'])} 个用例）"
+                else:
+                    reply = f"{reply}\n已启动运行 {started['run_id']}"
+        elif intent.action == "diagnose":
+            names = intent.cases
+            if not names:
+                # latest run's failed cases
+                runs = self.store.list_runs()
+                failed: list[str] = []
+                run_id = None
+                for run in runs:
+                    cases = self.store.get_cases(run["run_id"])
+                    failed = [c["case_name"] for c in cases if c["status"] != "passed"]
+                    if failed:
+                        run_id = run["run_id"]
+                        break
+                if failed:
+                    reply = f"上次运行 {run_id} 的失败用例：{', '.join(failed)}；重新运行并定位…"
+                    names = failed
+                else:
+                    reply = "最近运行没有失败用例；请指定要定位的用例，例如：定位 CASE_ID"
+            if names and "run_id" not in extra and "没有" not in reply:
+                started = self.start_run(names, sim=True)
+                extra["run_id"] = started["run_id"]
+                extra["cases"] = started["cases"]
+                if "重新运行" not in reply:
+                    reply = f"将运行并定位：{', '.join(names)}\n已启动运行 {started['run_id']}"
+            elif names:
+                started = self.start_run(names, sim=True)
+                extra["run_id"] = started["run_id"]
+                extra["cases"] = started["cases"]
+                reply = f"{reply}\n已启动运行 {started['run_id']}"
+        elif intent.action == "status":
+            runs = self.store.list_runs()
+            if not runs:
+                reply = "还没有运行记录。"
+            else:
+                run = runs[0]
+                cases = self.store.get_cases(run["run_id"])
+                passed = sum(1 for c in cases if c["status"] == "passed")
+                failed = [c["case_name"] for c in cases if c["status"] != "passed"]
+                reply = (
+                    f"最近运行：{run['run_id']}\n"
+                    f"状态：{run['status']}；结论：{run.get('verdict') or '-'}\n"
+                    f"用例：{passed}/{len(cases)} 通过"
+                    + (f"；失败：{', '.join(failed)}" if failed else "")
+                )
+                extra["run_id"] = run["run_id"]
+        elif intent.action == "knowledge":
+            hits = self.knowledge_search(intent.query)
+            if not hits:
+                reply = f"知识库未命中：{intent.query}"
+            else:
+                lines = [f"知识库检索 {intent.query!r}，命中 {len(hits)} 条："]
+                for h in hits[:8]:
+                    kind = h.get("kind", "")
+                    name = h.get("name") or h.get("snippet") or ""
+                    desc = h.get("description") or h.get("base") or ""
+                    lines.append(f"- [{kind}] {name} {desc}".strip()[:220])
+                reply = "\n".join(lines)
+            extra["hits"] = len(hits)
+        elif intent.action == "help":
+            reply = intent.reply
+        else:
+            reply = intent.reply or "没有理解该指令。"
+        reply_msg = self.store.add_chat("assistant", reply, extra.get("run_id"))
+        return {"message": user_msg, "reply": reply_msg, **extra}
 
     def cancel_run(self, run_id: str) -> bool:
         with self._lock:
@@ -187,6 +361,37 @@ def _make_handler(service: AgentService):
             if path == "/api/knowledge/summary":
                 self._send_json({"knowledge": service.knowledge_summary()})
                 return
+            if path == "/api/knowledge/files":
+                self._send_json({"files": service.knowledge_files()})
+                return
+            if path == "/api/knowledge/file":
+                rel = (qs.get("path") or [""])[0]
+                if not rel:
+                    self._send_json({"error": "missing path"}, 400)
+                    return
+                content = service.knowledge_read(rel)
+                if content is None:
+                    self._send_json({"error": "file not found"}, 404)
+                    return
+                self._send_json({"path": rel, "content": content})
+                return
+            if path == "/api/knowledge/download":
+                rel = (qs.get("path") or [""])[0]
+                fp = service.knowledge_path(rel) if rel else None
+                if fp is None:
+                    self._send_json({"error": "file not found"}, 404)
+                    return
+                body = fp.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Disposition", f'attachment; filename="{fp.name}"')
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if path == "/api/chat":
+                self._send_json({"messages": service.store.chat_history()})
+                return
             if path == "/api/knowledge/search":
                 q = (qs.get("q") or [""])[0]
                 self._send_json({"query": q, "hits": service.knowledge_search(q)})
@@ -252,6 +457,64 @@ def _make_handler(service: AgentService):
                 ok = service.cancel_run(run_id)
                 self._send_json({"cancelled": ok}, 200 if ok else 404)
                 return
+            if path == "/api/knowledge/file":
+                body = self._read_body()
+                rel = str(body.get("path", "")).strip()
+                if not rel:
+                    self._send_json({"error": "missing path"}, 400)
+                    return
+                try:
+                    service.knowledge_write(rel, str(body.get("content", "")))
+                except ValueError as exc:
+                    self._send_json({"error": str(exc)}, 400)
+                    return
+                self._send_json({"ok": True, "path": rel})
+                return
+            if path == "/api/knowledge/upload":
+                length = int(self.headers.get("Content-Length") or 0)
+                ctype = self.headers.get("Content-Type", "")
+                boundary = None
+                if "multipart/form-data" in ctype:
+                    for part in ctype.split(";")[1:]:
+                        k, _, v = part.strip().partition("=")
+                        if k.lower() == "boundary":
+                            boundary = v.strip('"')
+                raw = self.rfile.read(length) if length > 0 else b""
+                rel = ""
+                data = b""
+                if boundary:
+                    rel, data = _parse_multipart(raw, boundary.encode("utf-8"))
+                if not rel:
+                    rel = str(qs_get(self.path, "path") or "")
+                if not rel:
+                    self._send_json({"error": "missing path"}, 400)
+                    return
+                try:
+                    service.knowledge_upload(rel, data)
+                except ValueError as exc:
+                    self._send_json({"error": str(exc)}, 400)
+                    return
+                self._send_json({"ok": True, "path": rel, "size": len(data)})
+                return
+            if path == "/api/knowledge/delete":
+                body = self._read_body()
+                rel = str(body.get("path", "")).strip()
+                ok = service.knowledge_delete(rel) if rel else False
+                self._send_json({"deleted": ok}, 200 if ok else 404)
+                return
+            if path == "/api/chat":
+                body = self._read_body()
+                message = str(body.get("message", "")).strip()
+                if not message:
+                    self._send_json({"error": "missing message"}, 400)
+                    return
+                res = service.handle_chat(message)
+                self._send_json(res)
+                return
+            if path == "/api/chat/clear":
+                service.store.clear_chat()
+                self._send_json({"ok": True})
+                return
             self._send_json({"error": "not found"}, 404)
 
         def _stream_events(self, run_id: str, last_event_id: int = 0) -> None:
@@ -300,3 +563,30 @@ def serve_web(config: PlatformConfig, *, host: str = "127.0.0.1", port: int = 80
     finally:
         httpd.server_close()
         service.store.close()
+
+
+def qs_get(raw_path: str, key: str) -> str | None:
+    vals = parse_qs(urlparse(raw_path).query).get(key)
+    return vals[0] if vals else None
+
+
+def _parse_multipart(raw: bytes, boundary: bytes) -> tuple[str, bytes]:
+    delim = b"--" + boundary
+    rel = ""
+    data = b""
+    for part in raw.split(delim):
+        if b"\r\n\r\n" not in part:
+            continue
+        head, _, body = part.partition(b"\r\n\r\n")
+        if body.endswith(b"\r\n"):
+            body = body[:-2]
+        header_text = head.decode("utf-8", errors="replace")
+        marker = 'name="'
+        if marker not in header_text:
+            continue
+        name = header_text.split(marker, 1)[1].split('"', 1)[0]
+        if name == "path":
+            rel = body.decode("utf-8", errors="replace").strip()
+        elif name == "file":
+            data = body
+    return rel, data

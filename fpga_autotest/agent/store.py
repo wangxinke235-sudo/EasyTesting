@@ -74,6 +74,13 @@ class AgentStore:
                 data TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_agent_events_run ON agent_events(run_id, seq);
+            CREATE TABLE IF NOT EXISTS chat_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts TEXT NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                run_id TEXT
+            );
             """
         )
         # migrate older databases that predate per-case log capture
@@ -169,6 +176,27 @@ class AgentStore:
             "SELECT COALESCE(MAX(seq), 0) AS m FROM agent_events WHERE run_id=?", (run_id,)
         ).fetchone()
         return int(row["m"]) + 1
+
+    # ---- chat -----------------------------------------------------------
+    def add_chat(self, role: str, content: str, run_id: str | None = None) -> dict[str, Any]:
+        with self._conn:
+            cur = self._conn.execute(
+                "INSERT INTO chat_messages(ts, role, content, run_id) VALUES (?, ?, ?, ?)",
+                (_now(), role, content, run_id),
+            )
+            msg_id = cur.lastrowid
+        return {"id": msg_id, "ts": _now(), "role": role, "content": content, "run_id": run_id}
+
+    def chat_history(self, limit: int = 200) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT id, ts, role, content, run_id FROM chat_messages ORDER BY id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return [dict(r) for r in reversed(rows)]
+
+    def clear_chat(self) -> None:
+        with self._conn:
+            self._conn.execute("DELETE FROM chat_messages")
 
     def get_events(self, run_id: str) -> list[dict[str, Any]]:
         rows = self._conn.execute(

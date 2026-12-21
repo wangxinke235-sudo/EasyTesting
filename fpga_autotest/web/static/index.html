@@ -6,17 +6,17 @@
 <title>FPGA 自动化测试工作台</title>
 <style>
   :root {
-    --bg: #101014;
-    --surface: #16161c;
-    --surface-2: #1d1d25;
-    --border: #2c2c38;
-    --fg: #e6e6ee;
-    --muted: #8b8b9c;
-    --accent: #ff2244;
-    --accent-soft: rgba(255,34,68,.14);
-    --ok: #3fbf7f;
-    --warn: #e6b422;
-    --err: #ff5566;
+    --bg: #ffffff;
+    --surface: #ffffff;
+    --surface-2: #fff5f5;
+    --border: #e6c9cc;
+    --fg: #1f1f1f;
+    --muted: #7a6a6c;
+    --accent: #d32f2f;
+    --accent-soft: rgba(211,47,47,.10);
+    --ok: #1e8e3e;
+    --warn: #b7791f;
+    --err: #d32f2f;
     --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   }
   * { box-sizing: border-box; border-radius: 0; }
@@ -25,8 +25,8 @@
     background: var(--bg); color: var(--fg);
     font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
           "Microsoft YaHei", sans-serif;
-    display: grid; grid-template-rows: 48px 1fr; grid-template-columns: 280px 1fr;
-    grid-template-areas: "top top" "side main";
+    display: grid; grid-template-rows: 48px 1fr; grid-template-columns: 280px 1fr 360px;
+    grid-template-areas: "top top top" "side main chat";
   }
   header {
     grid-area: top; display: flex; align-items: center; gap: 16px;
@@ -43,6 +43,44 @@
     overflow-y: auto; padding: 12px;
   }
   main { grid-area: main; overflow-y: auto; padding: 16px 20px; }
+  #chat-panel {
+    grid-area: chat; background: var(--surface); border-left: 1px solid var(--border);
+    display: flex; flex-direction: column; min-height: 0;
+  }
+  #chat-panel .chat-head {
+    display: flex; align-items: center; gap: 8px; padding: 10px 12px;
+    border-bottom: 1px solid var(--border);
+  }
+  #chat-panel .chat-head h2 { margin: 0; }
+  #chat-messages { flex: 1; overflow-y: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+  .msg { padding: 7px 9px; border: 1px solid var(--border); font-size: 13px; white-space: pre-wrap; word-break: break-word; }
+  .msg.user { background: var(--accent-soft); border-color: var(--accent); align-self: flex-end; max-width: 92%; }
+  .msg.assistant { background: var(--surface-2); align-self: flex-start; max-width: 96%; }
+  .msg .ts { display: block; color: var(--muted); font-size: 11px; font-family: var(--mono); margin-bottom: 2px; }
+  #chat-form { display: flex; gap: 6px; padding: 10px 12px; border-top: 1px solid var(--border); }
+  #chat-input {
+    flex: 1; font: inherit; font-size: 13px; padding: 7px 8px;
+    border: 1px solid var(--border); background: var(--bg); color: var(--fg); resize: none;
+    min-height: 38px; max-height: 120px;
+  }
+  #chat-input:focus { outline: 1px solid var(--accent); }
+  .view-tabs { display: flex; gap: 4px; margin-bottom: 12px; }
+  .view-tabs button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .kb-layout { display: grid; grid-template-columns: 250px 1fr; gap: 14px; }
+  .kb-list { border: 1px solid var(--border); max-height: 600px; overflow-y: auto; }
+  .kb-file { padding: 6px 8px; border-bottom: 1px solid var(--border); cursor: pointer; font-size: 12px; }
+  .kb-file:hover { background: var(--surface-2); }
+  .kb-file.active { background: var(--accent-soft); }
+  .kb-file .p { font-family: var(--mono); word-break: break-all; }
+  .kb-file .m { color: var(--muted); font-size: 11px; }
+  .kb-editor { border: 1px solid var(--border); display: flex; flex-direction: column; }
+  .kb-editor .bar { display: flex; gap: 8px; align-items: center; padding: 8px 10px; flex-wrap: wrap; }
+  .kb-editor .path { font-family: var(--mono); font-size: 12px; color: var(--muted); flex: 1; }
+  .kb-editor textarea {
+    font-family: var(--mono); font-size: 12px; width: 100%; min-height: 460px;
+    border: 0; border-top: 1px solid var(--border); padding: 10px;
+    background: var(--bg); color: var(--fg); resize: vertical; outline: none;
+  }
   h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 1px;
        color: var(--muted); margin: 18px 0 8px; font-weight: 600; }
   h2:first-child { margin-top: 0; }
@@ -151,6 +189,33 @@
 </aside>
 
 <main>
+  <div class="view-tabs">
+    <button id="view-runs" class="active">运行详情</button>
+    <button id="view-kb">知识库预览</button>
+  </div>
+  <section id="kb-view" style="display:none">
+    <div class="toolbar">
+      <button id="kb-new">新建文件</button>
+      <label class="mono" style="font-size:12px;border:1px solid var(--border);padding:5px 10px;cursor:pointer">
+        上传文件<input type="file" id="kb-upload" style="display:none">
+      </label>
+      <button id="kb-refresh">刷新列表</button>
+      <span class="kb-stat" id="kb-view-summary"></span>
+    </div>
+    <div class="kb-layout">
+      <div class="kb-list" id="kb-files"></div>
+      <div class="kb-editor">
+        <div class="bar">
+          <span class="path" id="kb-path">未选择文件</span>
+          <button id="kb-save" disabled>保存</button>
+          <a id="kb-download" class="mono" style="font-size:12px;color:var(--accent);display:none" href="#" target="_blank">下载</a>
+          <button id="kb-delete" disabled>删除</button>
+        </div>
+        <textarea id="kb-content" placeholder="选择左侧文件预览内容，或点击“新建文件”"></textarea>
+      </div>
+    </div>
+  </section>
+  <div id="run-view">
   <div id="run-header" class="panel">
     <div class="empty">从左侧选择一次运行，或启动新运行。</div>
   </div>
@@ -161,18 +226,33 @@
   <div class="panel" id="case-detail" style="display:none"></div>
   <h2 style="display:none" id="timeline-h2">执行与定位时间线</h2>
   <div class="panel" id="timeline-panel" style="display:none"><div class="timeline" id="timeline"></div></div>
+  </div>
 </main>
+
+<aside id="chat-panel">
+  <div class="chat-head">
+    <h2>对话指令</h2>
+    <div class="spacer" style="flex:1"></div>
+    <button id="chat-clear">清空</button>
+  </div>
+  <div id="chat-messages"></div>
+  <form id="chat-form">
+    <textarea id="chat-input" placeholder="例如：运行全部用例 / 定位 CASE_ID / 查知识库 DPM"></textarea>
+    <button class="primary" type="submit" id="chat-send">发送</button>
+  </form>
+</aside>
 
 <script>
 const state = {
   runs: [], cases: [], currentRun: null, runData: null,
   events: [], selectedCase: null, es: null, pollTimer: null,
-  selectedCases: new Set(),
+  selectedCases: new Set(), view: "runs",
+  kbFiles: [], kbCurrent: null, chat: [], chatBusy: false,
 };
 
 const $ = (id) => document.getElementById(id);
 const fmt = (v) => (v !== null && typeof v === "object") ? JSON.stringify(v) : (v ?? "");
-const esc = (s) => fmt(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const esc = (s) => String(fmt(s)).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 
 async function api(path, opts) {
   const res = await fetch(path, opts);
@@ -511,6 +591,188 @@ $("kb-q").addEventListener("input", () => {
 });
 
 loadMeta();
+
+// ---- view switch ----------------------------------------------------------
+function setView(v) {
+  state.view = v;
+  $("run-view").style.display = v === "runs" ? "block" : "none";
+  $("kb-view").style.display = v === "kb" ? "block" : "none";
+  $("view-runs").classList.toggle("active", v === "runs");
+  $("view-kb").classList.toggle("active", v === "kb");
+  if (v === "kb") loadKbFiles();
+}
+$("view-runs").addEventListener("click", () => setView("runs"));
+$("view-kb").addEventListener("click", () => setView("kb"));
+
+// ---- knowledge preview ----------------------------------------------------
+function fmtSize(n) {
+  if (n < 1024) return n + " B";
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
+  return (n / 1024 / 1024).toFixed(1) + " MB";
+}
+async function loadKbFiles(selectPath) {
+  try {
+    const res = await api("/api/knowledge/files");
+    state.kbFiles = res.files || [];
+    renderKbFiles();
+    const k = await api("/api/knowledge/summary");
+    const kn = k.knowledge;
+    $("kb-view-summary").textContent = kn
+      ? `${kn.project} · 地址 ${kn.addresses} · 寄存器 ${kn.registers} · 测试点 ${kn.testpoints} · 文档 ${kn.docs.length}`
+      : "知识库未初始化";
+    if (selectPath) await openKbFile(selectPath);
+  } catch (e) {
+    $("kb-files").innerHTML = `<div class="empty">加载失败：${esc(e.message)}</div>`;
+  }
+}
+function renderKbFiles() {
+  const el = $("kb-files");
+  if (!state.kbFiles.length) {
+    el.innerHTML = `<div class="empty" style="padding:10px">知识库为空，点击“新建文件”或“上传文件”。</div>`;
+    return;
+  }
+  el.innerHTML = state.kbFiles.map(f => `
+    <div class="kb-file ${state.kbCurrent === f.path ? "active" : ""}" data-path="${esc(f.path)}">
+      <div class="p">${esc(f.path)}</div>
+      <div class="m">${fmtSize(f.size)} · ${new Date(f.modified * 1000).toLocaleString()}</div>
+    </div>`).join("");
+  el.querySelectorAll(".kb-file").forEach(row => {
+    row.addEventListener("click", () => openKbFile(row.dataset.path));
+  });
+}
+async function openKbFile(path) {
+  try {
+    const res = await api(`/api/knowledge/file?path=${encodeURIComponent(path)}`);
+    state.kbCurrent = path;
+    $("kb-path").textContent = path;
+    $("kb-content").value = res.content || "";
+    $("kb-save").disabled = false;
+    $("kb-delete").disabled = false;
+    const dl = $("kb-download");
+    dl.style.display = "inline";
+    dl.href = `/api/knowledge/download?path=${encodeURIComponent(path)}`;
+    renderKbFiles();
+  } catch (e) {
+    alert("打开失败：" + e.message);
+  }
+}
+$("kb-save").addEventListener("click", async () => {
+  if (!state.kbCurrent) return;
+  try {
+    await api("/api/knowledge/file", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({path: state.kbCurrent, content: $("kb-content").value}),
+    });
+    await loadKbFiles(state.kbCurrent);
+  } catch (e) { alert("保存失败：" + e.message); }
+});
+$("kb-delete").addEventListener("click", async () => {
+  if (!state.kbCurrent) return;
+  if (!confirm(`确定删除 ${state.kbCurrent}？`)) return;
+  try {
+    await api("/api/knowledge/delete", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({path: state.kbCurrent}),
+    });
+    state.kbCurrent = null;
+    $("kb-path").textContent = "未选择文件";
+    $("kb-content").value = "";
+    $("kb-save").disabled = true;
+    $("kb-delete").disabled = true;
+    $("kb-download").style.display = "none";
+    await loadKbFiles();
+  } catch (e) { alert("删除失败：" + e.message); }
+});
+$("kb-new").addEventListener("click", async () => {
+  const path = prompt("新文件路径（例如 docs/new_module.md 或 registers_new.yaml）");
+  if (!path || !path.trim()) return;
+  try {
+    await api("/api/knowledge/file", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({path: path.trim(), content: ""}),
+    });
+    await loadKbFiles(path.trim());
+  } catch (e) { alert("创建失败：" + e.message); }
+});
+$("kb-refresh").addEventListener("click", () => loadKbFiles(state.kbCurrent));
+$("kb-upload").addEventListener("change", async (ev) => {
+  const file = ev.target.files && ev.target.files[0];
+  if (!file) return;
+  const defaultPath = (file.name.toLowerCase().endsWith(".md") ? "docs/" : "") + file.name;
+  const rel = prompt("上传到知识库的路径", defaultPath);
+  ev.target.value = "";
+  if (!rel || !rel.trim()) return;
+  const fd = new FormData();
+  fd.append("path", rel.trim());
+  fd.append("file", file);
+  try {
+    await api("/api/knowledge/upload", {method: "POST", body: fd});
+    await loadKbFiles(rel.trim());
+  } catch (e) { alert("上传失败：" + e.message); }
+});
+
+// ---- chat dialog ----------------------------------------------------------
+function renderChat() {
+  const el = $("chat-messages");
+  if (!state.chat.length) {
+    el.innerHTML = `<div class="empty">下发指令：运行用例、定位失败、查看状态或检索知识库。<br>例如：“运行全部用例”</div>`;
+    return;
+  }
+  el.innerHTML = state.chat.map(m => `
+    <div class="msg ${esc(m.role)}">
+      <span class="ts">${esc((m.ts || "").slice(11, 19))}</span>${esc(m.content)}
+    </div>`).join("");
+  el.scrollTop = el.scrollHeight;
+}
+async function loadChat() {
+  try {
+    const res = await api("/api/chat");
+    state.chat = res.messages || [];
+    renderChat();
+  } catch (e) {}
+}
+async function sendChat(text) {
+  if (!text.trim() || state.chatBusy) return;
+  state.chatBusy = true;
+  state.chat.push({role: "user", content: text, ts: new Date().toISOString()});
+  renderChat();
+  $("chat-input").value = "";
+  try {
+    const res = await api("/api/chat", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({message: text}),
+    });
+    state.chat.push(res.reply);
+    renderChat();
+    if (res.run_id) {
+      await loadRuns();
+      await openRun(res.run_id);
+    }
+  } catch (e) {
+    state.chat.push({role: "assistant", content: "请求失败：" + e.message, ts: new Date().toISOString()});
+    renderChat();
+  } finally {
+    state.chatBusy = false;
+  }
+}
+$("chat-form").addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  sendChat($("chat-input").value);
+});
+$("chat-input").addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter" && !ev.shiftKey) {
+    ev.preventDefault();
+    sendChat($("chat-input").value);
+  }
+});
+$("chat-clear").addEventListener("click", async () => {
+  try {
+    await api("/api/chat/clear", {method: "POST"});
+    state.chat = [];
+    renderChat();
+  } catch (e) {}
+});
+
 setInterval(() => { if (!state.es) loadRuns(); }, 5000);
 </script>
 </body>
