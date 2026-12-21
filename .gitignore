@@ -12,3 +12,6 @@ evals/runs/
 
 knowledge/
 var/
+
+*.swp
+*.swo
