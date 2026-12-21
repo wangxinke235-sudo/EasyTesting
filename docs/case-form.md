@@ -67,7 +67,7 @@
 ```markdown
 | id | module | title | preconditions | steps | commands | expected | tags | timeout |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | ---: |
-| DFS_FORM_001 | DFS | 单核调频回读 | 设备上电 | 1. 核 0 调到 2000 2. 回读 | dfs acg3 0 2000 => PrvPpuFreqSet OK; cur_freq => core 0 freq is 2000 | 调频成功且频率一致 | dfs,dvfs | 60 |
+| FIX_001 | TIME | 时钟分频回读 | 设备上电 | 1. 设为 1000 2. 回读 | clk div 0 1000 => OK; clk info => freq 1000 | 分频回读一致 | clk,div | 60 |
 ```
 
-完整样例见 `examples/case_form_sample.md`。
+完整样例见 `examples/case_form_sample.md`（示例内容与具体项目无关，可在本地表单中替换）。

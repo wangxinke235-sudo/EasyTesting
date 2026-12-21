@@ -1,6 +1,7 @@
 # 本地固件模拟器
 
-`fpga_autotest/sim` 实现 1650L_1920 固件 shell 子集，输出格式对齐固件源码，用于离线回归。
+`fpga_autotest/sim` 提供一个可配置的固件 shell 模拟器，用于无硬件环境下离线回归。
+命令输出格式对齐目标固件源码；地址拓扑与寄存器模型由本地知识库/配置决定，不写死在框架里。
 
 ## 启动
 
@@ -12,22 +13,21 @@
 
 ## 支持的 shell 子集
 
-- 提示符 `Huawei LiteOS #`；启动日志含 `Coco task enabled`
+- 提示符可配置（`targets.<name>.idle_resp`）；启动日志包含固定 banner
 - `md` / `mfill`（宽度 1/2/4/8，十六进制长度与数据）
-- `init inOs`、`cur_freq`、`temp dumpall|tempall|max_history`、`inj thermal`、`inj alert`
-- `amu ctrl|read|set`、`ppu dfx|test tsensorPartEn|pwrModeEn`、`didt cfg`
-- `dfs acg3 ...` / `dfs crg ...` / `dfs cppc rw`、`alert ...`、`dpm ...`、`ufs ...`
-- `pmc_scan`、`pmc_stat`、`thermal read`、`coco_press`、`x2stream_test`
-- `simctl load|info|reset`：模拟烧写/版本回读
+- 固件业务命令：频率/温度/功耗/告警/DFX/PMC 等控制在模拟器中按子命令路由
+- `simctl load|info|reset`：模拟烧写、版本回读、复位状态
+
+具体支持的命令以 `fpga_autotest/sim/server.py` 的 `_cmd_*` 路由为准；新增项目命令可在
+`FirmwareSim` 中扩展，或在真实硬件上运行。
 
 ## 地址与拓扑
 
-按 `soc/1650L_1920/subsys_addr.h`、`res_comm.c`、`ppu_pcu_t_reg.h`（1650L 段）建模：
+地址映射由 `SimState`（`fpga_autotest/sim/state.py`）与本地知识库共同描述：
 
-- 8 核（FPGA 默认 profile）
-- PPU ATS 基址 `0x07C00000`，stride `0x10000`
-- PMC DATA_MEM `0x200000`
-- PMC 寄存器：`PMC_CPU_BASE = CPUDIE0_CFGBUS + 0x06000000 + 0x400000`，PMC 寄存器块 `PMC_CPU_BASE + 0x01000000`
+- 核数、基址、stride、外设块均由配置/模型定义
+- 项目相关的地址符号、寄存器定义、位域说明放在 `knowledge/<project>/`
+- 模拟器只实现被测命令所需的最小寄存器/内存行为
 
 ## 模拟器特有命令
 
@@ -37,10 +37,8 @@
 | `simctl info` | 返回 `loaded: <path> size=<n> sha256=<hex>` |
 | `simctl reset` | 复位模拟器状态 |
 
-## 已知固件行为（测试已覆盖）
+## 已知固件行为
 
-- `inj thermal` 负温度：`tsensor_data_transform` 对补码取反后未做符号扩展（文档记录，用例只校验命令接受）。
-- `temp tempall core` 固定循环 48 个 PPU，8 核 profile 下仅 16 个有效传感器，其余槽位读 0.0。
-- `thermal read datamem/tsensor`、`pmc_scan dfs`、`dpm sta/dyn pwr|clr` 在 1650L 上为空/TODO 实现，用例按实际行为校验。
-- `ufs` 依赖 1650L 不存在的 `PPU_SRAM_Type`/`SRAM_PLL_Type`，模拟器仅校验命令与范围检查。
-- `alert state` 在 1650L 下正文被 `#if !PRODUCT_1650L` 屏蔽，无输出。
+用例应断言固件的真实行为（含已知缺陷/空实现），而不是理想行为。项目相关的已知行为记录在
+本地知识库 `knowledge/<project>/docs/` 中，由 Agent 诊断时检索；用例按实际情况校验并在
+检查点 `detail` 中注明。

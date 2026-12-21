@@ -44,12 +44,12 @@
 
 ```python
 # evals/my_suite.py
-from fpga_autotest.cases.dfs import DfsPerCoreTest
+from fpga_autotest.cases.registry import CASE_BY_NAME
 from fpga_autotest.evaluation import CaseTask, Suite
 
 suite = Suite(
     name="my_suite",
-    tasks=[CaseTask(DfsPerCoreTest, iterations=3)],
+    tasks=[CaseTask(CASE_BY_NAME["MY_CASE_001"], iterations=3)],
 )
 ```
 
@@ -58,11 +58,11 @@ suite = Suite(
 ```python
 from fpga_autotest.evaluation import CaseTask, CriterionResult, TaskArtifacts, criterion
 
-class DfsScoreTask(CaseTask):
-    @criterion("freq_readback_ok", 0.70)
-    def _freq_ok(self, artifacts: TaskArtifacts) -> CriterionResult:
+class MyScoreTask(CaseTask):
+    @criterion("readback_ok", 0.70)
+    def _readback_ok(self, artifacts: TaskArtifacts) -> CriterionResult:
         ok = artifacts.check_failed == 0 and artifacts.check_total > 0
-        return CriterionResult("freq_readback_ok", 1.0 if ok else 0.0, ok,
+        return CriterionResult("readback_ok", 1.0 if ok else 0.0, ok,
                                details=f"checks={artifacts.check_passed}/{artifacts.check_total}")
 ```
 
@@ -81,6 +81,6 @@ class DfsScoreTask(CaseTask):
 
 ## 与 fe2 的差异
 
-- 无 LLM/Agent/HITL/Judge 概念：任务是确定性用例，评分由检查点驱动。
+- 评测层只做确定性评分（检查点驱动）；LLM 诊断属于 `agent/` 层，二者独立。
 - 不依赖 pydantic/aiosqlite/rich：保持当前 venv 依赖最小，SQLite 用标准库 `sqlite3`。
 - 迭代而非 retries 的语义：`iterations=N` 全部执行并取均值；`case_options.retries` 仍是引擎级重试。

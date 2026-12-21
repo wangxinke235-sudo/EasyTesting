@@ -1,6 +1,6 @@
 # 本地知识库、Agent 执行诊断与 Web 工作台
 
-参考 `fe2-remastered`（自主研究工作台：Problem 时间线、证据账本、SQLite 持久化、中文深色工作台 UI）设计。
+参考 `fe2-remastered`（自主研究工作台：时间线、证据账本、SQLite 持久化、中文深色工作台 UI）设计。
 
 ## 1. 本地知识库（不进 git）
 
@@ -8,10 +8,10 @@
 `knowledge/<project>/` 目录，**已在 `.gitignore` 中排除，不提交到 git**。
 
 ```bash
-.venv/bin/python -m fpga_autotest knowledge init knowledge/1650L_1920
-.venv/bin/python -m fpga_autotest knowledge show
-.venv/bin/python -m fpga_autotest knowledge search DPM
-.venv/bin/python -m fpga_autotest knowledge resolve 'PPU_CPU_ATS_BASE[0]+0x3300'
+.venv/bin/python -m fpga_autotest knowledge init knowledge/<project>
+.venv/bin/python -m fpga_autotest knowledge show --dir knowledge/<project>
+.venv/bin/python -m fpga_autotest knowledge search DPM --dir knowledge/<project>
+.venv/bin/python -m fpga_autotest knowledge resolve 'BASE_REG[0]+0x3300' --dir knowledge/<project>
 ```
 
 目录结构：
@@ -28,7 +28,7 @@ knowledge/<project>/
 `framework/knowledge.py` 提供：
 
 - `KnowledgeBase.load(dir)`、`summary()`、`search(query)`
-- `resolve_address("PPU_CPU_ATS_BASE[0]+0x3300")` → 绝对地址
+- `resolve_address("NAME[index]+offset")` → 绝对地址
 - `find_register(name_or_offset)`、`register_address(reg, index=...)`
 - `prompt_context(query=...)`：给 Agent 的紧凑上下文
 
@@ -37,8 +37,8 @@ knowledge/<project>/
 ## 2. Agent 执行与失败定位
 
 ```bash
-.venv/bin/python -m fpga_autotest agent run --sim --knowledge knowledge/1650L_1920
-.venv/bin/python -m fpga_autotest agent run --sim --cases DVFS_DFS_001 TEMP_INJ_001
+.venv/bin/python -m fpga_autotest agent run --sim --knowledge knowledge/<project>
+.venv/bin/python -m fpga_autotest agent run --sim --cases CASE_A CASE_B
 .venv/bin/python -m fpga_autotest agent runs
 .venv/bin/python -m fpga_autotest agent show [RUN_ID]
 ```
@@ -49,7 +49,7 @@ knowledge/<project>/
    `run_start → case_start → case_pass/case_fail → diagnosis_start → diagnosis → knowledge → probe → tool_call/llm → diagnosis_result → run_finish`。
 2. 用例失败时运行诊断：
    - **规则 + 探针**（始终可用）：按错误签名分类（连接失败/超时/命令不存在/[ERR]/断言不匹配），
-     检索知识库，执行只读探针（`cur_freq` 等），给出假设、证据、建议与置信度。
+     检索知识库，执行只读探针，给出假设、证据、建议与置信度。
    - **LLM 工具循环**（配置了 `llm` 时）：OpenAI-compatible `/chat/completions`，最多 8 步，
      Agent 可调用只读工具 `run_command`（仅允许只读前缀）、`search_knowledge`、
      `resolve_address`、`read_knowledge_doc`、`read_case_source`，最后输出结构化 JSON 结论。
@@ -61,7 +61,7 @@ knowledge/<project>/
 ```json
 "llm": {
   "base_url": "http://host:8000/v1",
-  "model": "Qwen2.5-72B-Instruct",
+  "model": "<model-name>",
   "api_key": "",
   "temperature": 0.1,
   "timeout": 60,
@@ -75,7 +75,7 @@ knowledge/<project>/
 ## 3. Web 工作台
 
 ```bash
-.venv/bin/python -m fpga_autotest web --port 8080 --knowledge knowledge/1650L_1920
+.venv/bin/python -m fpga_autotest web --port 8080 --knowledge knowledge/<project>
 # 浏览器打开 http://127.0.0.1:8080
 ```
 
