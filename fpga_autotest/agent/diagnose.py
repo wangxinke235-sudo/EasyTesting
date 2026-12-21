@@ -389,8 +389,6 @@ async def single_shot_diagnosis(
         diag.root_cause = rule_diag.root_cause
     if not diag.summary:
         diag.summary = rule_diag.summary
-    if emit is not None:
-        emit("diagnosis_result", f"{result.name} AI 定位结论", diag.analysis[:1500])
     return diag
 
 
