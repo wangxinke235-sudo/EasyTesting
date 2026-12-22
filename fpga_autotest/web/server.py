@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import json
+import mimetypes
 import sys
 import threading
 import time
@@ -560,7 +561,25 @@ def _make_handler(service: AgentService):
             parsed = urlparse(self.path)
             path = parsed.path
             qs = parse_qs(parsed.query)
-            if path in ("/", "/index.html"):
+            if path == "/" or path == "/index.html":
+                self._send_file(STATIC_DIR / "index.html", "text/html; charset=utf-8")
+                return
+            if not path.startswith("/api/"):
+                # Vite build output (hashed assets) + SPA fallback.
+                rel = path.lstrip("/")
+                candidate = (STATIC_DIR / rel).resolve()
+                try:
+                    candidate.relative_to(STATIC_DIR.resolve())
+                except ValueError:
+                    candidate = None
+                if candidate is not None and candidate.is_file():
+                    ctype, _ = mimetypes.guess_type(candidate.name)
+                    if candidate.suffix == ".js":
+                        ctype = "application/javascript; charset=utf-8"
+                    elif candidate.suffix == ".css":
+                        ctype = "text/css; charset=utf-8"
+                    self._send_file(candidate, ctype or "application/octet-stream")
+                    return
                 self._send_file(STATIC_DIR / "index.html", "text/html; charset=utf-8")
                 return
             if path == "/api/health":

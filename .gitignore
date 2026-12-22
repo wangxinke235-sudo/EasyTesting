@@ -17,3 +17,5 @@ var/
 *.swo
 
 workspace/
+fpga_autotest/web/frontend/node_modules/
+fpga_autotest/web/frontend/dist/
