@@ -862,7 +862,7 @@ class SimServer:
 async def serve(host: str = "127.0.0.1", port: int = 2323) -> None:
     srv = SimServer(host, port)
     await srv.start()
-    print(f"FPGA 1650L_1920 firmware simulator listening on {host}:{srv.port}")
+    print(f"firmware simulator listening on {host}:{srv.port}")
     try:
         await asyncio.Event().wait()
     finally:

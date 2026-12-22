@@ -354,7 +354,7 @@ def test_web_api_cases_knowledge_and_run(web_server) -> None:
     runs = s.get(f"{base}/api/agent/runs", timeout=5).json()["runs"]
     assert any(r["run_id"] == run_id for r in runs)
     html = s.get(f"{base}/", timeout=5).text
-    assert "FPGA 自动化测试工作台" in html
+    assert "自动化测试工作台" in html
 
 
 def test_case_logs_endpoint_and_detail(web_server, tmp_path: Path) -> None:
@@ -513,6 +513,81 @@ def test_ai_chat_tool_loop_and_llm_settings(web_server) -> None:
                 break
             time.sleep(0.2)
         assert run and run["verdict"] == "pass"
+    finally:
+        llm_srv.shutdown()
+        llm_srv.server_close()
+
+
+class _FakeStreamLlmHandler(BaseHTTPRequestHandler):
+    calls: list[dict] = []
+    mode: str = "final"
+
+    def log_message(self, *args) -> None:
+        pass
+
+    def do_POST(self) -> None:
+        length = int(self.headers.get("Content-Length") or 0)
+        body = json.loads(self.rfile.read(length).decode("utf-8"))
+        type(self).calls.append(body)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+
+        def send(delta, finish=None):
+            obj = {"choices": [{"delta": delta, "finish_reason": finish}]}
+            self.wfile.write(("data: " + json.dumps(obj, ensure_ascii=False) + "\n\n").encode("utf-8"))
+            self.wfile.flush()
+
+        if body.get("stream"):
+            has_tool = any(m.get("role") == "tool" for m in body.get("messages", []))
+            send({"role": "assistant"})
+            if not has_tool and type(self).mode == "tool":
+                send({"reasoning": "先运行用例"})
+                tc = {"index": 0, "id": "call_s1", "type": "function",
+                      "function": {"name": "run_cases",
+                                   "arguments": json.dumps({"cases": ["LOCAL_STATUS"]})}}
+                send({"tool_calls": [tc]})
+                send({}, "tool_calls")
+            else:
+                send({"reasoning": "思考中内容"})
+                send({"content": "流式回答"})
+                send({}, "stop")
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+        else:
+            data = json.dumps({"choices": [{"message": {
+                "role": "assistant", "content": "非流式回答"}}]}).encode("utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+
+def test_chat_stream_endpoint_emits_thinking_and_answer(web_server) -> None:
+    base, service = web_server
+    s = requests.Session()
+    s.trust_env = False
+    _FakeStreamLlmHandler.calls = []
+    _FakeStreamLlmHandler.mode = "final"
+    llm_srv = ThreadingHTTPServer(("127.0.0.1", 0), _FakeStreamLlmHandler)
+    port = llm_srv.server_address[1]
+    threading.Thread(target=llm_srv.serve_forever, daemon=True).start()
+    try:
+        s.post(f"{base}/api/settings/llm", json={
+            "base_url": f"http://127.0.0.1:{port}/v1",
+            "model": "fake-stream", "enabled": True}, timeout=5)
+        resp = s.post(f"{base}/api/chat/stream", json={"message": "你好"}, timeout=20)
+        assert resp.status_code == 200
+        assert "text/event-stream" in resp.headers.get("Content-Type", "")
+        events = []
+        for line in resp.text.splitlines():
+            if line.startswith("data:"):
+                events.append(json.loads(line[5:].strip()))
+        kinds = [e["type"] for e in events]
+        assert "thinking" in kinds and "answer" in kinds and kinds[-1] == "done"
+        thinking = "".join(e.get("text", "") for e in events if e["type"] == "thinking")
+        assert thinking == "思考中内容"
+        result = events[-1]["result"]
+        assert result["reply"]["content"] == "流式回答"
     finally:
         llm_srv.shutdown()
         llm_srv.server_close()

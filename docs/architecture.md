@@ -10,7 +10,7 @@ CLI (cli.py): run / form / eval / knowledge / agent / sim / build / list / web
   │   │     ├── case.py      TestCase / TestContext / StepLogger / CaseResult
   │   │     ├── checks.py    结构化检查点 CheckRecorder（expected / actual / detail）
   │   │     └── target_machine.py  Telnet 目标机（提示符分帧、分块发送、串口日志）
-  │   ├── firmware.py     构建 / 校验 / 烧写（sim + FPGA）/ 复位
+  │   ├── firmware.py     构建 / 校验 / 烧写（sim + 硬件）/ 复位
   │   ├── report.py       report.json + report.md
   │   ├── knowledge.py    本地知识库（地址映射 / 寄存器 / 测试点 / 文档）
   │   ├── project.py      未跟踪项目工作区的加载、默认配置与初始化

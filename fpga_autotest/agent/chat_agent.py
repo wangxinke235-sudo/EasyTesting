@@ -108,7 +108,7 @@ CHAT_TOOLS: list[dict[str, Any]] = [
     },
 ]
 
-SYSTEM_PROMPT = """你是 FPGA 自动化测试平台的智能助手，负责帮助用户执行测试、查看结果、定位失败和查询项目知识库。
+SYSTEM_PROMPT = """你是自动化测试平台的智能助手，负责帮助用户执行测试、查看结果、定位失败和查询项目知识库。
 
 你可以调用工具：
 - list_cases: 列出用例
@@ -255,8 +255,21 @@ def run_chat_agent(
     history: list[dict[str, Any]],
     toolbox: ChatToolbox,
     llm: LlmClient,
+    on_event: Callable[[dict[str, Any]], None] | None = None,
 ) -> ChatResult:
-    """Run the LLM tool loop; raises LlmError if the LLM is unreachable/invalid."""
+    """Run the LLM tool loop; raises LlmError if the LLM is unreachable/invalid.
+
+    When `on_event` is given the model is called in streaming mode and events are
+    emitted live: {"type": "thinking", "text": ...}, {"type": "answer", "text": ...},
+    {"type": "tool_start", "tool": ..., "args": ...}, {"type": "tool_end", ...}.
+    """
+    def emit(ev: dict[str, Any]) -> None:
+        if on_event is not None:
+            try:
+                on_event(ev)
+            except Exception:  # noqa: BLE001
+                pass
+
     messages: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
     for m in history[-12:]:
         role = m.get("role")
@@ -266,8 +279,16 @@ def run_chat_agent(
     messages.append({"role": "user", "content": message})
 
     called: list[dict[str, Any]] = []
-    for _ in range(MAX_STEPS):
-        reply = llm.chat(messages, tools=CHAT_TOOLS)
+    for step in range(MAX_STEPS):
+        emit({"type": "step", "step": step + 1})
+        if on_event is not None:
+            reply = llm.chat_stream(
+                messages, tools=CHAT_TOOLS,
+                on_reasoning=lambda t: emit({"type": "thinking", "text": t}),
+                on_content=lambda t: emit({"type": "answer", "text": t}),
+            )
+        else:
+            reply = llm.chat(messages, tools=CHAT_TOOLS)
         tool_calls = reply.get("tool_calls") or []
         if not tool_calls:
             content = (reply.get("content") or "").strip()
@@ -285,8 +306,10 @@ def run_chat_agent(
                 args = {}
             if not isinstance(args, dict):
                 args = {}
+            emit({"type": "tool_start", "tool": name, "args": args})
             output = toolbox.call(name, args)
             called.append({"tool": name, "args": args, "output": output[:500]})
+            emit({"type": "tool_end", "tool": name, "output": output[:300]})
             messages.append({
                 "role": "tool",
                 "tool_call_id": tc.get("id", ""),

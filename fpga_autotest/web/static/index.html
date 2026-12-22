@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>FPGA 自动化测试工作台</title>
+<title>自动化测试工作台</title>
 <style>
   :root {
     --bg: #ffffff;
@@ -68,6 +68,20 @@
     display: inline-block; margin-bottom: 3px; padding: 1px 7px; border-radius: 999px;
     background: #fdecea; color: var(--accent); font-size: 11px; font-weight: 600;
   }
+  .msg.thinking { background: #fff8f7; border-color: var(--accent); align-self: flex-start; max-width: 96%; }
+  .think-head { display: flex; align-items: center; gap: 6px; color: var(--accent); font-weight: 600; font-size: 12px; }
+  .spinner {
+    width: 12px; height: 12px; border: 2px solid var(--accent-soft); border-top-color: var(--accent);
+    border-radius: 50%; display: inline-block; animation: spin .8s linear infinite; flex: none;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .think-body {
+    margin-top: 5px; padding: 6px 8px; max-height: 180px; overflow-y: auto;
+    background: #fff; border: 1px dashed var(--border); color: #6b4a46;
+    font-size: 12px; white-space: pre-wrap; word-break: break-word;
+  }
+  .think-answer { margin-top: 6px; }
+  .tool-line { margin-top: 4px; font-size: 12px; color: var(--muted); font-family: var(--mono); }
   #chat-form { display: flex; gap: 6px; padding: 10px 12px; border-top: 1px solid var(--border); }
   #chat-input {
     flex: 1; font: inherit; font-size: 13px; padding: 7px 8px;
@@ -191,7 +205,7 @@
 </head>
 <body>
 <header>
-  <h1>FPGA 自动化测试工作台</h1>
+  <h1>自动化测试工作台</h1>
   <span class="badge" id="dut">-</span>
   <div class="spacer"></div>
   <span class="kb-stat" id="kb-summary">知识库：未配置</span>
@@ -306,6 +320,7 @@ const state = {
   events: [], selectedCase: null, es: null, pollTimer: null,
   selectedCases: new Set(), view: "runs",
   kbFiles: [], kbCurrent: null, chat: [], chatBusy: false,
+  chatStream: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -814,35 +829,116 @@ async function loadChat() {
     renderChat();
   } catch (e) {}
 }
+function renderThinking() {
+  const el = $("chat-messages");
+  const box = document.getElementById("chat-thinking");
+  if (!box) return;
+  const st = state.chatStream || {phase: "thinking", thinking: "", answer: "", tools: []};
+  const phaseText = {
+    thinking: "AI 思考中…",
+    tools: "AI 调用工具中…",
+    answering: "AI 正在回答…",
+    waiting: "已发送，等待模型响应…",
+  }[st.phase] || "AI 处理中…";
+  const toolLines = (st.tools || []).map(t =>
+    `<div class="tool-line">🔧 ${esc(t.name)}${t.status === "done" ? " ✓" : " …"}</div>`).join("");
+  const body = st.thinking
+    ? `<div class="think-body" id="think-body">${esc(st.thinking)}</div>` : "";
+  const ans = st.answer
+    ? `<div class="think-answer">${esc(st.answer)}</div>` : "";
+  box.innerHTML = `
+    <div class="think-head"><span class="spinner"></span><span>${esc(phaseText)}</span></div>
+    ${toolLines}${body}${ans}`;
+  const tb = document.getElementById("think-body");
+  if (tb) tb.scrollTop = tb.scrollHeight;
+  el.scrollTop = el.scrollHeight;
+}
+
+function updateStream(ev) {
+  if (!state.chatStream) {
+    state.chatStream = {phase: "thinking", thinking: "", answer: "", tools: []};
+  }
+  const st = state.chatStream;
+  if (ev.type === "step") { st.phase = "thinking"; }
+  else if (ev.type === "thinking") {
+    st.thinking += ev.text || ""; st.phase = "thinking";
+    const box = document.getElementById("chat-thinking");
+    if (box) { renderThinking(); return; }
+  }
+  else if (ev.type === "answer") { st.answer += ev.text || ""; st.phase = "answering"; }
+  else if (ev.type === "tool_start") {
+    st.tools.push({name: ev.tool, status: "running"}); st.phase = "tools";
+  }
+  else if (ev.type === "tool_end") {
+    const last = [...st.tools].reverse().find(t => t.name === ev.tool && t.status === "running");
+    if (last) last.status = "done";
+  }
+  else if (ev.type === "error") { st.phase = "tools"; st.error = ev.error || ""; }
+  renderThinking();
+}
+
 async function sendChat(text) {
   if (!text.trim() || state.chatBusy) return;
   state.chatBusy = true;
   state.chat.push({role: "user", content: text, ts: new Date().toISOString()});
+  state.chatStream = {phase: "waiting", thinking: "", answer: "", tools: []};
   renderChat();
+  const el = $("chat-messages");
+  const ph = document.createElement("div");
+  ph.className = "msg thinking";
+  ph.id = "chat-thinking";
+  el.appendChild(ph);
+  renderThinking();
   $("chat-input").value = "";
   try {
-    const res = await api("/api/chat", {
-      method: "POST", headers: {"Content-Type": "application/json"},
+    const resp = await fetch("/api/chat/stream", {
+      method: "POST",
+      headers: {"Content-Type": "application/json", "X-Client-Id": CLIENT_ID},
       body: JSON.stringify({message: text}),
     });
-    if (res.topic && res.message) res.message.topic = res.topic;
-    if (res.topic && res.reply) res.reply.topic = res.topic;
-    // replace optimistic user msg (which lacks topic) with the persisted one
-    if (res.message) {
-      const idx = state.chat.findIndex(m => m.role === "user" && m.content === text && !m.topic);
-      if (idx >= 0) state.chat[idx] = res.message;
+    if (!resp.ok || !resp.body) throw new Error("HTTP " + resp.status);
+    const reader = resp.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    let finalResult = null;
+    while (true) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, {stream: true});
+      let idx;
+      while ((idx = buf.indexOf("\n\n")) >= 0) {
+        const chunk = buf.slice(0, idx); buf = buf.slice(idx + 2);
+        for (const line of chunk.split("\n")) {
+          if (!line.startsWith("data:")) continue;
+          let ev;
+          try { ev = JSON.parse(line.slice(5).trim()); } catch (x) { continue; }
+          if (ev.type === "done") finalResult = ev.result || null;
+          else updateStream(ev);
+        }
+      }
     }
-    state.chat.push(res.reply);
-    renderChat();
-    if (res.run_id) {
-      await loadRuns();
-      await openRun(res.run_id);
+    const res = finalResult;
+    if (res) {
+      if (res.topic && res.message) res.message.topic = res.topic;
+      if (res.topic && res.reply) res.reply.topic = res.topic;
+      if (res.message) {
+        const uidx = state.chat.findIndex(m => m.role === "user" && m.content === text && !m.topic);
+        if (uidx >= 0) state.chat[uidx] = res.message;
+      }
+      if (res.reply) state.chat.push(res.reply);
+      if (res.run_id) {
+        await loadRuns();
+        await openRun(res.run_id);
+      }
     }
   } catch (e) {
     state.chat.push({role: "assistant", content: "请求失败：" + e.message, ts: new Date().toISOString()});
-    renderChat();
   } finally {
+    state.chatStream = null;
+    const box = document.getElementById("chat-thinking");
+    if (box) box.remove();
     state.chatBusy = false;
+    renderChat();
   }
 }
 $("chat-form").addEventListener("submit", (ev) => {

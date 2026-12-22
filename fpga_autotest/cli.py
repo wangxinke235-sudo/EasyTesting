@@ -1,4 +1,4 @@
-"""Command-line runner for the FPGA low-power automated test platform.
+"""Command-line runner for the low-power automated test platform.
 
 Subcommands:
   run     run test cases (optionally auto-starting the local firmware simulator)
@@ -242,7 +242,7 @@ def _sim(args: argparse.Namespace) -> int:
 async def _serve_sim(host: str, port: int) -> None:
     srv = SimServer(host, port)
     await srv.start()
-    print(f"FPGA 1650L_1920 firmware simulator listening on {host}:{srv.port}")
+    print(f"firmware simulator listening on {host}:{srv.port}")
     try:
         await asyncio.Event().wait()
     finally:

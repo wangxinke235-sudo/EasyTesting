@@ -1,7 +1,7 @@
 [project]
 name = "fpga-autotest"
 version = "0.1.0"
-description = "Generic FPGA firmware automated test platform (build, flash, run, evaluate, diagnose)"
+description = "Generic firmware automated test platform (build, flash, run, evaluate, diagnose)"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [

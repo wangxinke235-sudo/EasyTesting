@@ -140,7 +140,7 @@ def write_eval_report(
     json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
     lines = [
-        f"# FPGA 评测报告 — {summary.run_id or ''}",
+        f"# 评测报告 — {summary.run_id or ''}",
         "",
         f"- 生成时间：{payload['generated_at']}",
         f"- 用例：{summary.passed_cases}/{summary.total_cases} 通过 "

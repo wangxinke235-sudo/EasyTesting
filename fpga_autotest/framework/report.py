@@ -49,7 +49,7 @@ def write_reports(
 def _render_markdown(summary: dict[str, Any]) -> str:
     t = summary["totals"]
     lines = [
-        f"# FPGA 自动化测试报告 — {summary['run_id']}",
+        f"# 自动化测试报告 — {summary['run_id']}",
         "",
         f"- 生成时间：{summary['generated_at']}",
         f"- 主机：{summary['host']}",

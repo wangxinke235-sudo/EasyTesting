@@ -339,6 +339,42 @@ class AgentService:
             "scope": "client" if client_id and self.store.get_setting(self._llm_setting_key(client_id)) else "shared",
         }
 
+    def handle_chat_stream(self, message: str, emit: Any, *, use_ai: bool = True,
+                           client_id: str | None = None) -> dict[str, Any]:
+        """Like handle_chat but streams model reasoning/tool events via `emit`."""
+        from ..agent.chat_agent import ChatToolbox, run_chat_agent
+        from ..agent.llm import LlmClient, LlmConfig, LlmError
+        _, by_name, tags = self._case_index()
+        llm_cfg = LlmConfig.from_dict(self.effective_llm_config(client_id))
+        llm = LlmClient(llm_cfg) if llm_cfg.usable else None
+        user_msg = self.store.add_chat("user", message)
+        if use_ai and llm is not None:
+            history = [m for m in self.store.chat_history(limit=24) if m["id"] != user_msg["id"]]
+            try:
+                result = run_chat_agent(message, history, ChatToolbox(self), llm,
+                                        on_event=emit)
+            except LlmError as exc:
+                fallback = self._rule_chat(message, user_msg, by_name, tags, llm,
+                                           client_id=client_id)
+                fallback["reply"]["content"] += f"\n（AI 调用失败，已使用规则指令：{exc}）"
+                fallback["ai_error"] = str(exc)
+                emit({"type": "error", "error": str(exc)})
+                return fallback
+            topic = _chat_topic("ai", message=message, tool_calls=result.tool_calls)
+            self.store.set_chat_topic(user_msg["id"], topic)
+            user_msg["topic"] = topic
+            extra: dict[str, Any] = {
+                "intent": "ai",
+                "ai_used": True,
+                "tool_calls": result.tool_calls,
+                "topic": topic,
+            }
+            if result.run_id:
+                extra["run_id"] = result.run_id
+            reply_msg = self.store.add_chat("assistant", result.reply, result.run_id, topic=topic)
+            return {"message": user_msg, "reply": reply_msg, **extra}
+        return self._rule_chat(message, user_msg, by_name, tags, llm, client_id=client_id)
+
     def handle_chat(self, message: str, *, use_ai: bool = True,
                     client_id: str | None = None) -> dict[str, Any]:
         from ..agent.chat import classify_intent
@@ -707,6 +743,35 @@ def _make_handler(service: AgentService):
                 service.save_llm_config(body, cid)
                 self._send_json({"ok": True, "llm": service.llm_status(cid)})
                 return
+            if path == "/api/chat/stream":
+                body = self._read_body()
+                message = str(body.get("message", "")).strip()
+                if not message:
+                    self._send_json({"error": "missing message"}, 400)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Accel-Buffering", "no")
+                self.end_headers()
+
+                def _emit(ev: dict[str, Any]) -> None:
+                    try:
+                        payload = json.dumps(ev, ensure_ascii=False, default=str)
+                        self.wfile.write(f"data: {payload}\n\n".encode("utf-8"))
+                        self.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        pass
+
+                try:
+                    res = service.handle_chat_stream(
+                        message, _emit, use_ai=body.get("use_ai", True),
+                        client_id=self._client_id(),
+                    )
+                    _emit({"type": "done", "result": res})
+                except Exception as exc:  # noqa: BLE001
+                    _emit({"type": "error", "error": f"{type(exc).__name__}: {exc}"})
+                return
             if path == "/api/chat":
                 body = self._read_body()
                 message = str(body.get("message", "")).strip()
@@ -775,7 +840,7 @@ def serve_web(config: PlatformConfig, *, host: str = "127.0.0.1", port: int = 80
         print(f"启动失败：无法监听 {host}:{port}：{exc}", file=sys.stderr)
         raise SystemExit(1) from None
     bound_port = httpd.server_address[1]
-    print(f"FPGA 自动化测试工作台: http://{host}:{bound_port}")
+    print(f"自动化测试工作台: http://{host}:{bound_port}")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

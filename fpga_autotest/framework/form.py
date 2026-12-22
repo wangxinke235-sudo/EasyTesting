@@ -154,7 +154,7 @@ def load_form(path: str | Path) -> list[FormCase]:
 def render_plan(cases: list[FormCase], module_doc: str = "", *, source: str = "") -> str:
     """Render a verification plan (Markdown) from parsed case-form rows."""
     lines = [
-        "# FPGA 低功耗固件验证方案",
+        "# 低功耗固件验证方案",
         "",
         f"- 来源：{source or '用例表单'}",
         f"- 用例数：{len(cases)}",

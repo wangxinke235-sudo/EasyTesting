@@ -226,7 +226,7 @@ def _render_analysis(diag: Diagnosis) -> str:
 def _build_system_prompt(kb: KnowledgeBase | None) -> str:
     kb_ctx = kb.prompt_context(max_chars=1500) if kb else "(no knowledge base)"
     return (
-        "你是 FPGA 低功耗固件自动化测试平台的失败诊断 Agent。\n"
+        "你是低功耗固件自动化测试平台的失败诊断 Agent。\n"
         "目标：定位用例失败根因并给出可执行的修复/排查建议。\n"
         "只能使用只读探针命令（md/cur_freq/temp dumpall/ppu dfx/amu read/pmc_stat/thermal read/dpm scale）。\n"
         "工具调用最多 1-2 次，不要重复调用同一工具；拿到足够信息就立刻输出最终 JSON 结论。\n"
@@ -468,7 +468,7 @@ async def single_shot_diagnosis(
         "knowledge_hits": rule_diag.knowledge_hits[:4],
     }
     system = (
-        "你是 FPGA 固件自动化测试的失败诊断助手。基于给定证据判断用例失败的根因，"
+        "你是固件自动化测试的失败诊断助手。基于给定证据判断用例失败的根因，"
         "只输出 JSON：{\"root_cause\": \"...\", \"summary\": \"...\", "
         "\"hypotheses\": [{\"cause\":\"...\",\"evidence\":\"...\","
         "\"suggestion\":\"...\",\"confidence\":\"high|medium|low\"}], \"analysis\": \"...\"}。"

@@ -1,6 +1,6 @@
-# FPGA 固件自动化测试平台
+# 固件自动化测试平台
 
-通用的 FPGA 固件自动化测试框架，覆盖：固件构建 → 烧写/回读 → 环境复位 → 用例执行 →
+通用的固件自动化测试框架，覆盖：固件构建 → 烧写/回读 → 环境复位 → 用例执行 →
 寄存器/日志回读 → 评测评分 → Agent 失败定位 → 报告与 Web 工作台。
 
 框架不绑定具体芯片或项目，也不在仓库中维护用例与项目知识。所有项目相关内容放在
@@ -44,7 +44,7 @@ fpga_autotest/
 │   │   ├── engine.py             # 用例执行引擎（超时、重试、fail-fast、teardown）
 │   │   ├── checks.py             # 结构化检查点（expected / actual / detail）
 │   │   ├── report.py             # report.json + report.md
-│   │   ├── firmware.py           # 构建 / 校验 / 烧写（sim + FPGA）/ 复位
+│   │   ├── firmware.py           # 构建 / 校验 / 烧写（sim + 硬件）/ 复位
 │   │   ├── form.py               # 用例表单 → 验证方案 + 可执行用例
 │   │   ├── knowledge.py          # 本地知识库加载（地址映射/寄存器/测试点/文档）
 │   │   ├── project.py           # 项目工作区加载（workspace/projects/<name>）
