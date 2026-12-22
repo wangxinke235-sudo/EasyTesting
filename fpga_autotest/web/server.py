@@ -927,7 +927,7 @@ def serve_web(config: PlatformConfig, *, host: str = "127.0.0.1", port: int = 80
             print(
                 f"启动失败：端口 {port} 已被占用（{host}:{port}）。\n"
                 f"  1) 查看占用进程：lsof -iTCP:{port} -sTCP:LISTEN -P -n\n"
-                f"  2) 停止占用进程后重试，或改用其他端口：fpga-autotest web --port {port + 1}",
+                f"  2) 停止占用进程后重试，或改用其他端口：autotest web --port {port + 1}",
                 file=sys.stderr,
             )
             raise SystemExit(1) from None

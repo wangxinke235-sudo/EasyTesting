@@ -11,7 +11,7 @@ dependencies = [
 ]
 
 [project.scripts]
-fpga-autotest = "fpga_autotest.cli:main"
+autotest = "fpga_autotest.cli:main"
 
 [dependency-groups]
 dev = [

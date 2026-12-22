@@ -14,7 +14,7 @@
 | `Suite` + `load_suite` | 同名 | `.py` 文件导出 `suite = Suite(...)` |
 | `evals/reporting.py::summarize_results` | 同名 + `write_eval_report` | 聚合 `SummaryReport` 并输出 `report.json/md` |
 | `EvalStore`（SQLite，WAL） | 同名 | `eval_runs` / `eval_cases` / `eval_iterations` 三表 |
-| `evals/cli.py`（list/run/summarize） | `eval list|run|summarize` 子命令 | 入口 `uv run fpga-autotest eval ...` |
+| `evals/cli.py`（list/run/summarize） | `eval list|run|summarize` 子命令 | 入口 `uv run autotest eval ...` |
 
 ## 内置评分项（每个任务自动获得，合计权重 0.30）
 
@@ -31,13 +31,13 @@
 
 ```bash
 # 列出套件内任务
-uv run fpga-autotest eval list --suite workspace/projects/<project>/evals/smoke_suite.py
+uv run autotest eval list --suite workspace/projects/<project>/evals/smoke_suite.py
 # 在模拟器上运行（默认写入 evals/ 目录）
-uv run fpga-autotest eval run workspace/projects/<project>/evals/smoke_suite.py --sim
+uv run autotest eval run workspace/projects/<project>/evals/smoke_suite.py --sim
 # 覆盖迭代次数、指定输出目录、允许失败
-uv run fpga-autotest eval run workspace/projects/<project>/evals/smoke_suite.py --sim --iterations 3 --dir /tmp/evals
+uv run autotest eval run workspace/projects/<project>/evals/smoke_suite.py --sim --iterations 3 --dir /tmp/evals
 # 回看历史运行
-uv run fpga-autotest eval summarize --dir /tmp/evals [RUN_ID] [--report]
+uv run autotest eval summarize --dir /tmp/evals [RUN_ID] [--report]
 ```
 
 ## 编写套件

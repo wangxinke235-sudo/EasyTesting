@@ -37,7 +37,7 @@
 - `send_chunk_size`（串口通常 4~8）、`send_chunk_delay`
 - `sim.autostart=false`
 
-然后 `uv run fpga-autotest run --config <your-config.json>`。
+然后 `uv run autotest run --config <your-config.json>`。
 
 真实硬件烧写需在配置中补齐：
 

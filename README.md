@@ -67,20 +67,20 @@ fpga_autotest/
 ```bash
 cd fpga_autotest
 uv sync
-uv run fpga-autotest list                    # 列出用例
-uv run fpga-autotest run --sim               # 模拟器上跑全部用例
-uv run fpga-autotest run --sim --cases CASE_A CASE_B
-uv run fpga-autotest run --sim --tag dfs     # 按标签筛选
-uv run fpga-autotest sim --port 2323         # 单独启动模拟器
-uv run fpga-autotest build                   # 构建固件（配置指定 defconfig）
-uv run fpga-autotest eval run workspace/projects/<project>/evals/smoke_suite.py --sim  # 评测套件
-uv run fpga-autotest knowledge show       # 查看当前项目知识库
-uv run fpga-autotest agent run --sim      # Agent 执行+定位（默认读取当前项目知识库）
-uv run fpga-autotest web --port 8080         # Web 工作台
+uv run autotest list                    # 列出用例
+uv run autotest run --sim               # 模拟器上跑全部用例
+uv run autotest run --sim --cases CASE_A CASE_B
+uv run autotest run --sim --tag dfs     # 按标签筛选
+uv run autotest sim --port 2323         # 单独启动模拟器
+uv run autotest build                   # 构建固件（配置指定 defconfig）
+uv run autotest eval run workspace/projects/<project>/evals/smoke_suite.py --sim  # 评测套件
+uv run autotest knowledge show       # 查看当前项目知识库
+uv run autotest agent run --sim      # Agent 执行+定位（默认读取当前项目知识库）
+uv run autotest web --port 8080         # Web 工作台
 uv run pytest -q                             # 框架回归
 ```
 
-也可直接进入环境：`source .venv/bin/activate` 后使用 `fpga-autotest` 命令。
+也可直接进入环境：`source .venv/bin/activate` 后使用 `autotest` 命令。
 
 运行产物位于 `runs/<run_id>/`：`run.log`、`report.json`、`report.md`、
 `<case>/result.json`、`<case>/targets/*.log`。

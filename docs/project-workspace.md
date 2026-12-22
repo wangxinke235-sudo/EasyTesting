@@ -28,18 +28,18 @@ workspace/                              # .gitignore 已排除
 ## 命令
 
 ```bash
-uv run fpga-autotest project init <project>     # 创建项目骨架并设为 active
-uv run fpga-autotest project list               # 列出所有项目
-uv run fpga-autotest project show [name]        # 查看项目用例、知识库、配置
+uv run autotest project init <project>     # 创建项目骨架并设为 active
+uv run autotest project list               # 列出所有项目
+uv run autotest project show [name]        # 查看项目用例、知识库、配置
 
-uv run fpga-autotest list                       # 列出当前项目用例
-uv run fpga-autotest run --sim                  # 执行当前项目用例
-uv run fpga-autotest knowledge show             # 当前项目知识库摘要
-uv run fpga-autotest knowledge search <query>
-uv run fpga-autotest knowledge resolve '<SPEC>'
-uv run fpga-autotest agent run --sim            # 默认使用当前项目知识库
-uv run fpga-autotest eval run workspace/projects/<project>/evals/<suite>.py --sim
-uv run fpga-autotest web --port 8080            # 默认读取当前项目用例与知识库
+uv run autotest list                       # 列出当前项目用例
+uv run autotest run --sim                  # 执行当前项目用例
+uv run autotest knowledge show             # 当前项目知识库摘要
+uv run autotest knowledge search <query>
+uv run autotest knowledge resolve '<SPEC>'
+uv run autotest agent run --sim            # 默认使用当前项目知识库
+uv run autotest eval run workspace/projects/<project>/evals/<suite>.py --sim
+uv run autotest web --port 8080            # 默认读取当前项目用例与知识库
 ```
 
 ## 解析规则
