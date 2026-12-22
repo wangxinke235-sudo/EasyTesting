@@ -77,6 +77,7 @@ class AgentRunner:
             "dut_id": self.config.dut_id,
             "knowledge": self.kb.summary() if self.kb else None,
             "llm": llm_meta,
+            "faults": self.config.sim.get("faults") or None,
         })
         self.event("run_start", f"开始执行 {len(case_classes)} 个用例",
                    f"run_id={self.run_id}")

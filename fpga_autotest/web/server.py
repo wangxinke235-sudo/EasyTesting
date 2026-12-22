@@ -141,7 +141,8 @@ class AgentService:
         return True
 
     def start_run(self, case_names: list[str] | None = None, *,
-                  sim: bool | None = None, client_id: str | None = None) -> dict[str, Any]:
+                  sim: bool | None = None, client_id: str | None = None,
+                  faults: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         if self._registry is not None:
             all_cases, by_name = self._registry.cases, self._registry.by_name
         else:
@@ -160,6 +161,9 @@ class AgentService:
         import copy
         cfg = copy.deepcopy(self.config)
         cfg.llm = self.effective_llm_config(client_id)
+        if faults:
+            cfg.sim = dict(cfg.sim or {})
+            cfg.sim["faults"] = faults
         runner = make_agent_runner(cfg, store=self.store, run_id=run_id,
                                    knowledge_dir=self.knowledge_dir)
         with self._lock:
@@ -555,7 +559,9 @@ def _make_handler(service: AgentService):
                 if isinstance(cases, str):
                     cases = [c.strip() for c in cases.split(",") if c.strip()]
                 try:
-                    res = service.start_run(cases, sim=body.get("sim"), client_id=self._client_id())
+                    res = service.start_run(cases, sim=body.get("sim"),
+                                            client_id=self._client_id(),
+                                            faults=body.get("faults"))
                 except ValueError as exc:
                     self._send_json({"error": str(exc)}, 400)
                     return

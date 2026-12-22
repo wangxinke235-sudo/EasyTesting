@@ -85,3 +85,53 @@ async def test_dfs_case_passes_against_simulator(tmp_path: Path) -> None:
             engine.close()
         assert result.status == "passed", result.error
         assert result.checks["failed"] == 0
+
+
+@pytest.mark.asyncio
+async def test_firmware_fault_injection_breaks_register_readback(tmp_path: Path) -> None:
+    """Field-stuck fault emulates a firmware bug: command OK but register stale."""
+    from fpga_autotest.sim.state import PPU_CPU_ATS_BASE
+
+    cfg = PlatformConfig(
+        sim={"autostart": True, "port": 0},
+        targets={"ipu": TargetConfig(
+            name="ipu",
+            conn={"host": "127.0.0.1", "port": 0, "connect_minwait": 0.1},
+            idle_resp="Huawei LiteOS #",
+            send_chunk_size=64,
+            read_timeout=0.3,
+            hang_timeout=30,
+        )},
+    )
+    faults = [{"kind": "field_stuck", "offset": "0x3300", "mask": "0xfff", "value": "1600"}]
+    sim = SimServer(port=0, faults=faults)
+    await sim.start()
+    try:
+        cfg.targets["ipu"].conn.update({"host": "127.0.0.1", "port": sim.port})
+        addr = PPU_CPU_ATS_BASE + 0x3300
+
+        class RegStaleCase(ShellCase):
+            name = "TEST_FW_BUG_001"
+            timeout = 20
+
+            async def run(self) -> None:
+                body = await self.cmd("dfs acg3 0 2000")
+                self.check("cmd ok", any("PrvPpuFreqSet OK" in l for l in body))
+                md = await self.cmd(f"md .4 0x{addr:x} 0x4")
+                reg = -1
+                for line in md:
+                    if ": 0x" in line:
+                        reg = int(line.split(": 0x", 1)[1].split()[0], 16)
+                        break
+                self.check("reg freq_cfg 2000", (reg & 0xFFF) == 2000,
+                           expected=2000, actual=reg & 0xFFF if reg >= 0 else -1)
+
+        engine = engine_mod.TestEngine(cfg, tmp_path / "runs")
+        try:
+            result = await engine.run_case(RegStaleCase)
+        finally:
+            engine.close()
+        assert result.status == "failed"
+        assert result.checks["passed"] == 1 and result.checks["total"] == 2
+    finally:
+        await sim.stop()

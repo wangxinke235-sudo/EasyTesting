@@ -16,7 +16,8 @@ async def prepare_sim(config: PlatformConfig, *, force_sim: bool = False) -> Any
     from ..sim.server import SimServer
 
     port = int(config.sim.get("port", 2323))
-    sim = SimServer(host="127.0.0.1", port=port)
+    sim = SimServer(host="127.0.0.1", port=port,
+                    faults=config.sim.get("faults") or None)
     await sim.start()
     for tc in config.targets.values():
         tc.conn["host"] = "127.0.0.1"

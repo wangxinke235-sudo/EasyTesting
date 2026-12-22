@@ -137,6 +137,28 @@ async def rule_based_diagnosis(
             suggestion="回读相关寄存器与固件分支，确认参数/频率/状态是否满足命令前置条件",
             confidence="medium",
         ))
+    # 1b. Cross-path consistency: command/telemetry checks passed for the same
+    # expected value while register readback failed -> firmware update bug.
+    passed = [c for c in result.checks.get("checks", []) if c.get("passed")]
+    if failed and passed:
+        def _key(v: Any) -> str:
+            return json.dumps(v, sort_keys=True, ensure_ascii=False, default=str)
+        failed_keys = {_key(c.get("expected")) for c in failed}
+        passed_keys = {_key(c.get("expected")) for c in passed}
+        overlap = failed_keys & passed_keys
+        if overlap:
+            evidence = "；".join(
+                f"{c.get('name')}: 预期={c.get('expected')} 实际={c.get('actual')}"
+                + (f" {c.get('detail')}" if c.get("detail") else "")
+                for c in failed[:3]
+            )
+            diag.hypotheses.append(Hypothesis(
+                cause="疑似固件缺陷：命令/状态回读符合预期，但寄存器回读与同一预期不一致",
+                evidence=evidence[:400],
+                suggestion="对照固件更新路径检查寄存器写入/位域偏移/完成位时序；"
+                           "若命令层与寄存器回读不一致，优先判定固件缺陷而非用例问题",
+                confidence="high",
+            ))
     _emit("diagnosis", "失败签名分析", diag.summary)
     if failed and not diag.hypotheses:
         diag.hypotheses.append(Hypothesis(
@@ -314,6 +336,82 @@ async def llm_diagnosis(
     return diag
 
 
+def _repair_json(text: str) -> str:
+    """Close/escape a JSON object truncated by max_tokens (open string / brackets)."""
+    stack: list[str] = []
+    in_string = False
+    escaped = False
+    chars: list[str] = []
+    for ch in text:
+        if in_string:
+            if escaped:
+                escaped = False
+                chars.append(ch)
+            elif ch == "\\":
+                escaped = True
+                chars.append(ch)
+            elif ch == '"':
+                in_string = False
+                chars.append(ch)
+            elif ch == "\n":
+                chars.append("\\n")
+            elif ch == "\r":
+                chars.append("\\r")
+            elif ch == "\t":
+                chars.append("\\t")
+            elif ord(ch) < 0x20:
+                chars.append("\\u%04x" % ord(ch))
+            else:
+                chars.append(ch)
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch == "{":
+            stack.append("}")
+        elif ch == "[":
+            stack.append("]")
+        elif ch in "}]" and stack:
+            stack.pop()
+        chars.append(ch)
+    out = "".join(chars)
+    if escaped:
+        out = out[:-1]
+    if in_string:
+        out += '"'
+    stripped = out.rstrip()
+    while stripped.endswith(","):
+        stripped = stripped[:-1].rstrip()
+    out = stripped
+    out += "".join(reversed(stack))
+    return out
+
+
+def _truncate_candidates(text: str) -> list[str]:
+    """Yield prefixes ending at successive top-level member boundaries."""
+    out: list[str] = []
+    depth = 0
+    in_string = False
+    escaped = False
+    for i, ch in enumerate(text):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch in "{[":
+            depth += 1
+        elif ch in "}]":
+            depth -= 1
+        elif ch == "," and depth >= 1:
+            out.append(text[:i])
+    return out
+
+
 def _parse_final(content: str) -> dict[str, Any]:
     text = content.strip()
     if text.startswith("```"):
@@ -324,14 +422,26 @@ def _parse_final(content: str) -> dict[str, Any]:
         data = json.loads(text)
         return data if isinstance(data, dict) else {"analysis": content}
     except json.JSONDecodeError:
-        m = re.search(r"\{.*\}", content, re.S)
-        if m:
-            try:
-                data = json.loads(m.group(0))
-                return data if isinstance(data, dict) else {"analysis": content}
-            except json.JSONDecodeError:
-                pass
-        return {"analysis": content}
+        pass
+    start = content.find("{")
+    candidate = content[start:] if start >= 0 else content
+    tries = [candidate, _repair_json(candidate)]
+    for prefix in reversed(_truncate_candidates(candidate)):
+        tries.append(_repair_json(prefix))
+    for attempt in tries:
+        try:
+            data = json.loads(attempt)
+            return data if isinstance(data, dict) else {"analysis": content}
+        except json.JSONDecodeError:
+            continue
+    m = re.search(r"\{.*\}", content, re.S)
+    if m:
+        try:
+            data = json.loads(m.group(0))
+            return data if isinstance(data, dict) else {"analysis": content}
+        except json.JSONDecodeError:
+            pass
+    return {"analysis": content}
 
 
 async def single_shot_diagnosis(
@@ -345,14 +455,14 @@ async def single_shot_diagnosis(
     if emit is not None:
         emit("llm", "模型推理", "单次调用模型基于证据给出根因结论")
     failed = _failed_checks(result)
-    kb_ctx = kb.prompt_context(max_chars=1200) if kb else "(no knowledge base)"
+    kb_ctx = kb.prompt_context(max_chars=1000) if kb else "(no knowledge base)"
     evidence = {
         "case": result.name,
         "status": result.status,
         "error": result.error,
         "failed_checks": failed[:6],
         "commands": _extract_commands(result.steps)[:8],
-        "recent_steps": [s for s in result.steps[-20:] if not s.startswith("    ")][:12],
+        "command_replies": _extract_replies(result.steps)[-12:],
         "rule_hypotheses": [h.to_dict() for h in rule_diag.hypotheses[:4]],
         "probes": rule_diag.probes[:3],
         "knowledge_hits": rule_diag.knowledge_hits[:4],
@@ -368,7 +478,7 @@ async def single_shot_diagnosis(
     msg = client.chat([
         {"role": "system", "content": system},
         {"role": "user", "content": user},
-    ], max_tokens=1500)
+    ], max_tokens=3000)
     content = msg.get("content") or ""
     parsed = _parse_final(content)
     diag = Diagnosis(case_name=result.name, llm_used=True)

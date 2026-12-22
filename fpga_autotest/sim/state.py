@@ -143,6 +143,9 @@ class SimState:
         self.loaded_image: dict[str, object] = {}
         self.pmc_scan_times = 0
         self._amu_tick = 0
+        # Optional firmware-bug emulation: PPU register offset -> (and_mask, or_mask).
+        self.fault_masks: dict[int, tuple[int, int, str]] = {}
+        self.fault_events: list[str] = []
 
     # ---- helpers ---------------------------------------------------------
     @staticmethod
@@ -206,7 +209,20 @@ class SimState:
             self.channel_overrides[(core_idx, ch)] = raw & 0xFFFF
 
     # ---- register read/write --------------------------------------------
+    def _apply_fault(self, addr: int, value: int) -> int:
+        if not self.fault_masks:
+            return value
+        hit = self.ppu_core_for(addr)
+        if hit is None or hit[1] not in self.fault_masks:
+            return value
+        and_mask, or_mask, _ = self.fault_masks[hit[1]]
+        return (value & and_mask) | or_mask
+
     def read_word(self, addr: int) -> int:
+        value = self._read_word_raw(addr)
+        return self._apply_fault(addr, value)
+
+    def _read_word_raw(self, addr: int) -> int:
         hit = self.ppu_core_for(addr)
         if hit is not None:
             idx, off = hit
@@ -282,6 +298,45 @@ class SimState:
             pcu = (off - 0x3CC0) // 12
             return 100 + pcu
         return 0
+
+    def install_faults(self, faults: list[dict[str, Any]] | None) -> None:
+        """Emulate firmware bugs by rewriting readback of a PPU register field.
+
+        Supported kinds:
+          - read_value {offset, value}: register always reads as `value`.
+          - bit_clear {offset, bit}: status bit never gets set (firmware forgets it).
+          - bit_set   {offset, bit}: status bit stuck at 1.
+        """
+        self.fault_masks.clear()
+        self.fault_events.clear()
+        for f in faults or []:
+            kind = str(f.get("kind", "read_value"))
+            off = int(str(f.get("offset", "0")), 0)
+            if kind == "read_value":
+                val = int(str(f.get("value", "0")), 0) & 0xFFFFFFFF
+                self.fault_masks[off] = (0, val, f"read_value offset=0x{off:x} value=0x{val:x}")
+            elif kind == "bit_clear":
+                bit = int(f.get("bit", 0))
+                and_mask = (~(1 << bit)) & 0xFFFFFFFF
+                old = self.fault_masks.get(off, (0xFFFFFFFF, 0, ""))
+                self.fault_masks[off] = (old[0] & and_mask, old[1],
+                                         f"bit_clear offset=0x{off:x} bit={bit}")
+            elif kind == "bit_set":
+                bit = int(f.get("bit", 0))
+                old = self.fault_masks.get(off, (0xFFFFFFFF, 0, ""))
+                self.fault_masks[off] = (old[0], old[1] | (1 << bit),
+                                         f"bit_set offset=0x{off:x} bit={bit}")
+            elif kind == "field_stuck":
+                # A register field always reads back as a fixed stale value.
+                mask = int(str(f.get("mask", "0xffffffff")), 0) & 0xFFFFFFFF
+                val = int(str(f.get("value", "0")), 0) & 0xFFFFFFFF
+                old = self.fault_masks.get(off, (0xFFFFFFFF, 0, ""))
+                self.fault_masks[off] = (old[0] & (~mask & 0xFFFFFFFF),
+                                         (old[1] & (~mask & 0xFFFFFFFF)) | (val & mask),
+                                         f"field_stuck offset=0x{off:x} mask=0x{mask:x} value=0x{val & mask:x}")
+            else:
+                continue
+            self.fault_events.append(self.fault_masks[off][2])
 
     def write_word(self, addr: int, val: int) -> None:
         val &= 0xFFFFFFFF

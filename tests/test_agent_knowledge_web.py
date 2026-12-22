@@ -128,6 +128,16 @@ def _failure_result() -> CaseResult:
     )
 
 
+def test_parse_final_repairs_truncated_llm_json() -> None:
+    from fpga_autotest.agent.diagnose import _parse_final
+    trunc = ('{"root_cause":"固件缺陷","summary":"old","hypotheses":'
+             '[{"cause":"a","evidence":"line1\nline2","sugg')
+    d = _parse_final(trunc)
+    assert d.get("root_cause") == "固件缺陷"
+    assert d.get("summary") == "old"
+    assert [h["cause"] for h in d.get("hypotheses", [])] == ["a"]
+
+
 @pytest.mark.asyncio
 async def test_rule_based_diagnosis_without_llm(tmp_path: Path) -> None:
     root = init_knowledge_dir(tmp_path / "kb")

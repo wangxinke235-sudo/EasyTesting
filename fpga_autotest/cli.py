@@ -66,7 +66,8 @@ async def _run(args: argparse.Namespace) -> int:
     sim: SimServer | None = None
     if args.sim or cfg.sim.get("autostart"):
         port = int(cfg.sim.get("port", 2323))
-        sim = SimServer(host="127.0.0.1", port=port)
+        sim = SimServer(host="127.0.0.1", port=port,
+                        faults=cfg.sim.get("faults") or None)
         await sim.start()
         # Point configured targets at the simulator port.
         for tc in cfg.targets.values():

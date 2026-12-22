@@ -826,8 +826,11 @@ class SimServer:
     """In-process telnet server; used by tests and `python -m fpga_autotest.sim`."""
 
     def __init__(self, host: str = "127.0.0.1", port: int = 0,
-                 state: SimState | None = None) -> None:
+                 state: SimState | None = None,
+                 faults: list[dict] | None = None) -> None:
         self.sim = FirmwareSim(state)
+        if faults:
+            self.sim.state.install_faults(faults)
         self.host = host
         self.port = port
         self._server = None

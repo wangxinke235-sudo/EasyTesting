@@ -42,3 +42,29 @@ uv run fpga-autotest sim --port 2323
 用例应断言固件的真实行为（含已知缺陷/空实现），而不是理想行为。项目相关的已知行为记录在
 本地知识库 `workspace/projects/<project>/knowledge/docs/` 中，由 Agent 诊断时检索；用例按实际情况校验并在
 检查点 `detail` 中注明。
+
+## 固件缺陷注入（faults）
+
+用于模拟“固件写错”场景：`sim.faults` 或运行接口 `faults` 参数对 PPU 寄存器回读做字段级篡改，
+命令行（`dfs ...`/`cur_freq`）行为保持正常，从而让用例失败指向固件缺陷而非用例或环境问题。
+
+| kind | 参数 | 效果 |
+| :--- | :--- | :--- |
+| `read_value` | `offset`, `value` | 该寄存器永远读回 `value` |
+| `bit_clear` | `offset`, `bit` | 该状态位永远为 0（固件漏置位） |
+| `bit_set` | `offset`, `bit` | 该状态位卡在 1 |
+| `field_stuck` | `offset`, `mask`, `value` | 位域永远读回 `value`（旧值/未更新） |
+
+示例（`PPU_T_PPU_CUR_DIV_FREQ_CFG_REG` 的 `freq_cfg` 位域恒为旧值 1600）：
+
+```json
+"sim": {
+  "autostart": true,
+  "faults": [
+    {"kind": "field_stuck", "offset": "0x3300", "mask": "0xfff", "value": "1600"}
+  ]
+}
+```
+
+Web 触发：`POST /api/agent/run {"cases":["FW_BUG_001"],"sim":true,"faults":[...]}`，
+运行记录 `meta.faults` 会保存注入项并在工作台标题区显示“固件故障注入”。
