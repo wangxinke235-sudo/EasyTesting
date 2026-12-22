@@ -429,6 +429,10 @@ def test_knowledge_file_crud_and_chat(web_server) -> None:
     assert data["run"]["verdict"] == "pass"
     hist = s.get(f"{base}/api/chat", timeout=5).json()["messages"]
     assert any(m["role"] == "user" for m in hist) and any(m["role"] == "assistant" for m in hist)
+    topics = {m["topic"] for m in hist if m.get("topic")}
+    assert "LOCAL_STATUS 用例执行" in topics
+    assert "知识库检索：PMC" in topics
+    assert "运行状态查询" in topics
     assert s.post(f"{base}/api/chat/clear", timeout=5).json()["ok"] is True
     assert s.get(f"{base}/api/chat", timeout=5).json()["messages"] == []
 
@@ -496,6 +500,8 @@ def test_ai_chat_tool_loop_and_llm_settings(web_server) -> None:
         assert res.get("run_id")
         assert any(tc["tool"] == "run_cases" for tc in res.get("tool_calls", []))
         assert "已启动运行" in res["reply"]["content"]
+        assert res["topic"] == "LOCAL_STATUS 用例执行"
+        assert res["reply"]["topic"] == res["topic"]
         assert len(_FakeChatLlmHandler.calls) == 2
 
         run_id = res["run_id"]

@@ -57,6 +57,17 @@
   .msg.user { background: var(--accent-soft); border-color: var(--accent); align-self: flex-end; max-width: 92%; }
   .msg.assistant { background: var(--surface-2); align-self: flex-start; max-width: 96%; }
   .msg .ts { display: block; color: var(--muted); font-size: 11px; font-family: var(--mono); margin-bottom: 2px; }
+  .chat-topic {
+    display: flex; align-items: center; gap: 6px; margin: 4px 0 2px;
+    font-size: 12px; color: var(--accent); font-weight: 600;
+  }
+  .chat-topic::before, .chat-topic::after {
+    content: ""; flex: 1; height: 1px; background: var(--border);
+  }
+  .msg-topic {
+    display: inline-block; margin-bottom: 3px; padding: 1px 7px; border-radius: 999px;
+    background: #fdecea; color: var(--accent); font-size: 11px; font-weight: 600;
+  }
   #chat-form { display: flex; gap: 6px; padding: 10px 12px; border-top: 1px solid var(--border); }
   #chat-input {
     flex: 1; font: inherit; font-size: 13px; padding: 7px 8px;
@@ -778,10 +789,22 @@ function renderChat() {
     el.innerHTML = `<div class="empty">下发指令：运行用例、定位失败、查看状态或检索知识库。<br>例如：“运行全部用例”</div>`;
     return;
   }
-  el.innerHTML = state.chat.map(m => `
+  let lastTopic = "";
+  const parts = [];
+  for (const m of state.chat) {
+    const topic = (m.topic || "").trim();
+    if (topic && topic !== lastTopic) {
+      parts.push(`<div class="chat-topic">主题：${esc(topic)}</div>`);
+      lastTopic = topic;
+    }
+    const topicPill = (topic && m.role === "user")
+      ? `<span class="msg-topic">${esc(topic)}</span><br>` : "";
+    parts.push(`
     <div class="msg ${esc(m.role)}">
-      <span class="ts">${esc((m.ts || "").slice(11, 19))}</span>${esc(m.content)}
-    </div>`).join("");
+      <span class="ts">${esc((m.ts || "").slice(11, 19))}</span>${topicPill}${esc(m.content)}
+    </div>`);
+  }
+  el.innerHTML = parts.join("");
   el.scrollTop = el.scrollHeight;
 }
 async function loadChat() {
@@ -802,6 +825,13 @@ async function sendChat(text) {
       method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({message: text}),
     });
+    if (res.topic && res.message) res.message.topic = res.topic;
+    if (res.topic && res.reply) res.reply.topic = res.topic;
+    // replace optimistic user msg (which lacks topic) with the persisted one
+    if (res.message) {
+      const idx = state.chat.findIndex(m => m.role === "user" && m.content === text && !m.topic);
+      if (idx >= 0) state.chat[idx] = res.message;
+    }
     state.chat.push(res.reply);
     renderChat();
     if (res.run_id) {

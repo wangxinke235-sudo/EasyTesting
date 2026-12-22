@@ -56,6 +56,10 @@ def classify_intent(message: str, case_names: list[str],
     text = message.strip()
     low = text.lower()
     matched_cases = _known_cases(text, case_names)
+    # Keyword checks must not match inside case IDs (e.g. LOCAL_STATUS contains "status").
+    low_no_cases = low
+    for name in list(case_names) + matched_cases:
+        low_no_cases = low_no_cases.replace(name.lower(), " ")
 
     if not text:
         return ChatIntent(action="help", reply="请输入指令，例如“运行全部用例”或“定位 CASE_NAME”。")
@@ -65,7 +69,7 @@ def classify_intent(message: str, case_names: list[str],
         return ChatIntent(action="help", reply=_help_text())
 
     diag_words = ("定位", "分析", "排查", "为什么", "失败原因", "diagnose", "debug")
-    if any(w in low for w in diag_words):
+    if any(w in low_no_cases for w in diag_words):
         if "上次" in text or "上一个" in text or not matched_cases:
             return ChatIntent(action="diagnose", cases=matched_cases,
                               reply="正在分析最近一次运行的失败用例…")
@@ -73,7 +77,7 @@ def classify_intent(message: str, case_names: list[str],
                           reply=f"将运行并定位：{', '.join(matched_cases)}")
 
     status_words = ("状态", "进度", "结果", "status", "上次运行", "最近运行")
-    if any(w in low for w in status_words) and not matched_cases:
+    if any(w in low_no_cases for w in status_words) and not matched_cases:
         return ChatIntent(action="status", reply="")
 
     kb_words = ("知识库", "寄存器", "地址", "registers", "knowledge", "查一下", "查找", "search")

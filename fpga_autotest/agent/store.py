@@ -93,7 +93,8 @@ class AgentStore:
                 ts TEXT NOT NULL,
                 role TEXT NOT NULL,
                 content TEXT NOT NULL,
-                run_id TEXT
+                run_id TEXT,
+                topic TEXT DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS settings (
                 key TEXT PRIMARY KEY,
@@ -105,6 +106,9 @@ class AgentStore:
         cols = {row[1] for row in self._execute("PRAGMA table_info(agent_cases)")}
         if "logs" not in cols:
             self._execute("ALTER TABLE agent_cases ADD COLUMN logs TEXT")
+        chat_cols = {row[1] for row in self._execute("PRAGMA table_info(chat_messages)")}
+        if "topic" not in chat_cols:
+            self._execute("ALTER TABLE chat_messages ADD COLUMN topic TEXT DEFAULT ''")
         self._conn.commit()
 
     # ---- runs -----------------------------------------------------------
@@ -196,21 +200,29 @@ class AgentStore:
         return int(row["m"]) + 1
 
     # ---- chat -----------------------------------------------------------
-    def add_chat(self, role: str, content: str, run_id: str | None = None) -> dict[str, Any]:
+    def add_chat(self, role: str, content: str, run_id: str | None = None,
+                 topic: str = "") -> dict[str, Any]:
+        ts = _now()
         with self._lock, self._conn:
             cur = self._execute(
-                "INSERT INTO chat_messages(ts, role, content, run_id) VALUES (?, ?, ?, ?)",
-                (_now(), role, content, run_id),
+                "INSERT INTO chat_messages(ts, role, content, run_id, topic) VALUES (?, ?, ?, ?, ?)",
+                (ts, role, content, run_id, topic or ""),
             )
             msg_id = cur.lastrowid
-        return {"id": msg_id, "ts": _now(), "role": role, "content": content, "run_id": run_id}
+        return {"id": msg_id, "ts": ts, "role": role, "content": content,
+                "run_id": run_id, "topic": topic or ""}
 
     def chat_history(self, limit: int = 200) -> list[dict[str, Any]]:
         rows = self._execute(
-            "SELECT id, ts, role, content, run_id FROM chat_messages ORDER BY id DESC LIMIT ?",
+            "SELECT id, ts, role, content, run_id, COALESCE(topic, '') AS topic "
+            "FROM chat_messages ORDER BY id DESC LIMIT ?",
             (limit,),
         ).fetchall()
         return [dict(r) for r in reversed(rows)]
+
+    def set_chat_topic(self, msg_id: int, topic: str) -> None:
+        with self._lock, self._conn:
+            self._execute("UPDATE chat_messages SET topic=? WHERE id=?", (topic or "", msg_id))
 
     def clear_chat(self) -> None:
         with self._lock, self._conn:

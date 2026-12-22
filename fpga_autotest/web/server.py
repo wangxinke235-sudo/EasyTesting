@@ -40,6 +40,66 @@ from ..framework.runtime_env import prepare_sim
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
+def _chat_topic(action: str, *, cases: list[str] | None = None, tag: str = "",
+                query: str = "", message: str = "", tool_calls: list[dict[str, Any]] | None = None) -> str:
+    """Derive a short topic label for a chat exchange, e.g. 'DVFS_DFS_002 用例执行'."""
+    names = [c for c in (cases or []) if c]
+    if action == "run":
+        if names:
+            return f"{', '.join(names[:3])}{' 等' if len(names) > 3 else ''} 用例执行"
+        if tag:
+            return f"{tag} 标签用例执行"
+        return "全部用例执行"
+    if action == "diagnose":
+        if names:
+            return f"{', '.join(names[:3])}{' 等' if len(names) > 3 else ''} 问题定位"
+        return "失败用例问题定位"
+    if action == "status":
+        return "运行状态查询"
+    if action == "knowledge":
+        return f"知识库检索：{query}" if query else "知识库检索"
+    if action == "help":
+        return "使用帮助"
+    if action == "ai":
+        calls = tool_calls or []
+        run_cases: list[str] = []
+        diag_cases: list[str] = []
+        kb_query = ""
+        for tc in calls:
+            tool = str(tc.get("tool", ""))
+            args = tc.get("args") or {}
+            if tool == "run_cases":
+                cs = args.get("cases") or []
+                if isinstance(cs, list):
+                    run_cases.extend(str(c) for c in cs if c)
+                elif args.get("tag"):
+                    run_cases.append(f"{args['tag']} 标签")
+                elif args.get("all"):
+                    run_cases.append("全部")
+            elif tool == "diagnose_cases":
+                cs = args.get("cases") or []
+                if isinstance(cs, list):
+                    diag_cases.extend(str(c) for c in cs if c)
+            elif tool == "search_knowledge" and not kb_query:
+                kb_query = str(args.get("query", ""))
+        if diag_cases or any(t.get("tool") == "diagnose_cases" for t in calls):
+            label = ", ".join(diag_cases[:3]) if diag_cases else "失败用例"
+            return f"{label} 问题定位"
+        if run_cases:
+            label = ", ".join(run_cases[:3])
+            if label in ("全部",):
+                return "全部用例执行"
+            if label.endswith("标签"):
+                return f"{label}用例执行"
+            return f"{label}{' 等' if len(run_cases) > 3 else ''} 用例执行"
+        if kb_query:
+            return f"知识库检索：{kb_query}"
+        if any(t.get("tool") == "get_run_status" for t in calls):
+            return "运行状态查询"
+        return "对话咨询"
+    return "对话指令"
+
+
 class AgentService:
     """Owns the agent database and active background runs."""
 
@@ -293,24 +353,29 @@ class AgentService:
             try:
                 result = run_chat_agent(message, history, ChatToolbox(self), llm)
             except LlmError as exc:
-                fallback = self._rule_chat(message, user_msg, by_name, tags)
+                fallback = self._rule_chat(message, user_msg, by_name, tags, llm,
+                                           client_id=client_id)
                 fallback["reply"]["content"] += f"\n（AI 调用失败，已使用规则指令：{exc}）"
                 fallback["ai_error"] = str(exc)
                 return fallback
+            topic = _chat_topic("ai", message=message, tool_calls=result.tool_calls)
+            self.store.set_chat_topic(user_msg["id"], topic)
+            user_msg["topic"] = topic
             extra: dict[str, Any] = {
                 "intent": "ai",
                 "ai_used": True,
                 "tool_calls": result.tool_calls,
+                "topic": topic,
             }
             if result.run_id:
                 extra["run_id"] = result.run_id
-            reply_msg = self.store.add_chat("assistant", result.reply, result.run_id)
+            reply_msg = self.store.add_chat("assistant", result.reply, result.run_id, topic=topic)
             return {"message": user_msg, "reply": reply_msg, **extra}
-        return self._rule_chat(message, user_msg, by_name, tags, llm)
+        return self._rule_chat(message, user_msg, by_name, tags, llm, client_id=client_id)
 
     def _rule_chat(self, message: str, user_msg: dict[str, Any],
                    by_name: dict[str, Any], tags: dict[str, list[str]],
-                   llm: Any = None) -> dict[str, Any]:
+                   llm: Any = None, client_id: str | None = None) -> dict[str, Any]:
         from ..agent.chat import classify_intent
         intent = classify_intent(message, list(by_name), tags, llm)
         reply = intent.reply
@@ -325,7 +390,7 @@ class AgentService:
                 else:
                     reply = f"将运行标签 {intent.tag} 的 {len(names)} 个用例…"
             if "error" not in extra:
-                started = self.start_run(names or None, sim=True)
+                started = self.start_run(names or None, sim=True, client_id=client_id)
                 extra["run_id"] = started["run_id"]
                 extra["cases"] = started["cases"]
                 if not reply:
@@ -351,13 +416,13 @@ class AgentService:
                 else:
                     reply = "最近运行没有失败用例；请指定要定位的用例，例如：定位 CASE_ID"
             if names and "run_id" not in extra and "没有" not in reply:
-                started = self.start_run(names, sim=True)
+                started = self.start_run(names, sim=True, client_id=client_id)
                 extra["run_id"] = started["run_id"]
                 extra["cases"] = started["cases"]
                 if "重新运行" not in reply:
                     reply = f"将运行并定位：{', '.join(names)}\n已启动运行 {started['run_id']}"
             elif names:
-                started = self.start_run(names, sim=True)
+                started = self.start_run(names, sim=True, client_id=client_id)
                 extra["run_id"] = started["run_id"]
                 extra["cases"] = started["cases"]
                 reply = f"{reply}\n已启动运行 {started['run_id']}"
@@ -394,7 +459,14 @@ class AgentService:
             reply = intent.reply
         else:
             reply = intent.reply or "没有理解该指令。"
-        reply_msg = self.store.add_chat("assistant", reply, extra.get("run_id"))
+        topic = _chat_topic(
+            str(extra.get("intent") or ""),
+            cases=intent.cases, tag=intent.tag, query=intent.query, message=message,
+        )
+        self.store.set_chat_topic(user_msg["id"], topic)
+        user_msg["topic"] = topic
+        reply_msg = self.store.add_chat("assistant", reply, extra.get("run_id"), topic=topic)
+        extra["topic"] = topic
         return {"message": user_msg, "reply": reply_msg, **extra}
 
     def cancel_run(self, run_id: str) -> bool:
