@@ -20,7 +20,9 @@ Endpoints:
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -686,8 +688,22 @@ def serve_web(config: PlatformConfig, *, host: str = "127.0.0.1", port: int = 80
               data_dir: Path | None = None, knowledge_dir: Path | None = None) -> None:
     data = Path(data_dir) if data_dir else Path("var") / "web"
     service = AgentService(config, data_dir=data, knowledge_dir=knowledge_dir)
-    httpd = ThreadingHTTPServer((host, port), _make_handler(service))
-    print(f"FPGA 自动化测试工作台: http://{host}:{port}")
+    try:
+        httpd = ThreadingHTTPServer((host, port), _make_handler(service))
+    except OSError as exc:
+        service.store.close()
+        if exc.errno == errno.EADDRINUSE:
+            print(
+                f"启动失败：端口 {port} 已被占用（{host}:{port}）。\n"
+                f"  1) 查看占用进程：lsof -iTCP:{port} -sTCP:LISTEN -P -n\n"
+                f"  2) 停止占用进程后重试，或改用其他端口：fpga-autotest web --port {port + 1}",
+                file=sys.stderr,
+            )
+            raise SystemExit(1) from None
+        print(f"启动失败：无法监听 {host}:{port}：{exc}", file=sys.stderr)
+        raise SystemExit(1) from None
+    bound_port = httpd.server_address[1]
+    print(f"FPGA 自动化测试工作台: http://{host}:{bound_port}")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

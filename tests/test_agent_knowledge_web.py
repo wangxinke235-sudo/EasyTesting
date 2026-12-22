@@ -299,6 +299,28 @@ def web_server(tmp_path: Path):
     service.store.close()
 
 
+def test_serve_web_reports_port_in_use_clearly(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    import socket
+    from fpga_autotest.framework.config import PlatformConfig, TargetConfig
+    from fpga_autotest.web.server import serve_web
+
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    sock.listen(1)
+    port = sock.getsockname()[1]
+    cfg = PlatformConfig(sim={"autostart": False}, targets={"ipu": TargetConfig(
+        name="ipu", conn={"host": "127.0.0.1", "port": 1}, idle_resp="prompt")})
+    try:
+        with pytest.raises(SystemExit) as exc:
+            serve_web(cfg, host="127.0.0.1", port=port, data_dir=tmp_path / "web")
+        assert exc.value.code == 1
+        err = capsys.readouterr().err
+        assert f"端口 {port} 已被占用" in err
+        assert "--port" in err
+    finally:
+        sock.close()
+
+
 def test_web_api_cases_knowledge_and_run(web_server) -> None:
     base, service = web_server
     s = requests.Session()
