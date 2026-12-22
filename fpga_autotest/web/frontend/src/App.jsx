@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Play, RefreshCw, Search, Square, CheckSquare, ListChecks, BookOpen, History } from "lucide-react";
+import { Play, RefreshCw, Search, Square, CheckSquare, ListChecks, BookOpen, History, Server } from "lucide-react";
 import { api } from "./api";
 import { Badge, Btn, Panel, SectionTitle } from "./ui";
 import ChatPanel from "./components/ChatPanel";
 import CaseDetail from "./components/CaseDetail";
 import KnowledgeView from "./components/KnowledgeView";
+import PlatformView from "./components/PlatformView";
 import SettingsModal from "./components/SettingsModal";
 
 export default function App() {
@@ -22,6 +23,8 @@ export default function App() {
   const [kbQuery, setKbQuery] = useState("");
   const [kbHits, setKbHits] = useState([]);
   const [llmStatus, setLlmStatus] = useState(null);
+  const [environments, setEnvironments] = useState([]);
+  const [activeEnvId, setActiveEnvId] = useState(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const esRef = useRef(null);
   const kbTimer = useRef(null);
@@ -31,6 +34,11 @@ export default function App() {
     try { setKbSummary((await api("/api/knowledge/summary")).knowledge || null); } catch {}
     try { setCases(await api("/api/cases")); } catch {}
     try { setLlmStatus((await api("/api/settings/llm")).llm || null); } catch {}
+    try {
+      const envRes = await api("/api/environments");
+      setEnvironments(envRes.environments || []);
+      setActiveEnvId(envRes.active_id || null);
+    } catch {}
   }, []);
 
   const loadRuns = useCallback(async () => {
@@ -111,7 +119,13 @@ export default function App() {
 
   async function startRun(names) {
     if (runData && !runData.run.finished_at) { alert("当前运行尚未结束"); return; }
-    const body = { sim };
+    const activeEnv = environments.find(e => e.id === activeEnvId);
+    const body = {};
+    if (activeEnv) {
+      body.environment_id = activeEnv.id;
+    } else {
+      body.sim = sim;
+    }
     if (names && names.length) body.cases = names;
     try {
       const res = await api("/api/agent/run", {
@@ -153,6 +167,11 @@ export default function App() {
           </div>
           <h1 className="text-[14px] font-semibold tracking-tight">自动化测试工作台</h1>
         </div>
+        {activeEnvId && environments.length > 0 && (
+          <Badge tone="accent" dot title="当前测试环境">
+            {environments.find(e => e.id === activeEnvId)?.name || activeEnvId}
+          </Badge>
+        )}
         {health?.dut_id && <Badge tone="neutral">{health.dut_id}</Badge>}
         <div className="flex-1" />
         {run && (
@@ -169,14 +188,17 @@ export default function App() {
       {/* Left sidebar */}
       <aside className="flex min-h-0 flex-col overflow-y-auto border-r border-[var(--border)] bg-white p-3">
         <div className="mb-2 flex items-center gap-1 rounded-lg bg-gray-100 p-1">
-          <button onClick={() => setView("runs")}
-            className={`flex flex-1 items-center justify-center gap-1.5 rounded-md px-2 py-1 text-[12px] font-medium ${view === "runs" ? "bg-white text-[var(--accent)] shadow-sm" : "text-gray-500"}`}>
-            <History size={13} /> 运行
-          </button>
-          <button onClick={() => setView("kb")}
-            className={`flex flex-1 items-center justify-center gap-1.5 rounded-md px-2 py-1 text-[12px] font-medium ${view === "kb" ? "bg-white text-[var(--accent)] shadow-sm" : "text-gray-500"}`}>
-            <BookOpen size={13} /> 知识库
-          </button>
+          {[
+            ["runs", "运行", History],
+            ["kb", "知识库", BookOpen],
+            ["platform", "平台", Server],
+          ].map(([id, label, Icon]) => (
+            <button key={id} onClick={() => setView(id)}
+              className={`flex flex-1 items-center justify-center gap-1 rounded-md px-1.5 py-1 text-[12px] font-medium ${
+                view === id ? "bg-white text-[var(--accent)] shadow-sm" : "text-gray-500"}`}>
+              <Icon size={13} /> {label}
+            </button>
+          ))}
         </div>
 
         <SectionTitle right={<button onClick={loadRuns} className="text-gray-400 hover:text-[var(--accent)]" title="刷新"><RefreshCw size={12} /></button>}>
@@ -200,9 +222,15 @@ export default function App() {
 
         <SectionTitle>启动新运行</SectionTitle>
         <div className="mb-2 flex items-center justify-between gap-2">
-          <label className="flex items-center gap-1.5 text-[12px] text-gray-600">
-            <input type="checkbox" checked={sim} onChange={(e) => setSim(e.target.checked)} /> 模拟器
-          </label>
+          {activeEnvId ? (
+            <span className="truncate text-[11px] text-gray-500" title="运行将使用当前环境配置">
+              环境：<strong className="text-gray-700">{environments.find(e => e.id === activeEnvId)?.name || activeEnvId}</strong>
+            </span>
+          ) : (
+            <label className="flex items-center gap-1.5 text-[12px] text-gray-600">
+              <input type="checkbox" checked={sim} onChange={(e) => setSim(e.target.checked)} /> 模拟器
+            </label>
+          )}
           <div className="flex gap-1.5">
             <Btn onClick={() => {
               const all = selectedCases.size === cases.length && cases.length > 0;
@@ -256,7 +284,9 @@ export default function App() {
 
       {/* Main canvas */}
       <main className="min-h-0 overflow-y-auto bg-[#fbfafa] p-4">
-        {view === "kb" ? <KnowledgeView /> : (
+        {view === "platform" ? (
+          <PlatformView onActiveChange={() => loadMeta()} />
+        ) : view === "kb" ? <KnowledgeView /> : (
           <>
             {!run && (
               <Panel className="p-5 text-center text-[13px] text-gray-400">

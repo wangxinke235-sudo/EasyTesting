@@ -1,7 +1,10 @@
-import React, { useEffect, useState } from "react";
-import { FileText, Plus, RefreshCw, Trash2, Upload, Save, Download } from "lucide-react";
+import React, { useEffect, useMemo, useState } from "react";
+import {
+  FileText, Folder, FolderOpen, FolderPlus, Plus, RefreshCw, Trash2,
+  Upload, Save, Download, ChevronRight, ChevronDown, FilePlus,
+} from "lucide-react";
 import { api } from "../api";
-import { Badge, Btn, Panel, SectionTitle } from "../ui";
+import { Btn, Panel } from "../ui";
 
 function fmtSize(n) {
   if (n < 1024) return n + " B";
@@ -9,17 +12,52 @@ function fmtSize(n) {
   return (n / 1024 / 1024).toFixed(1) + " MB";
 }
 
+function buildTree(files, folders) {
+  const rootNode = { name: "", path: "", children: [], files: [] };
+  const dirs = new Map([["", rootNode]]);
+  const ensureDir = (path) => {
+    if (dirs.has(path)) return dirs.get(path);
+    const parts = path.split("/");
+    const name = parts.pop();
+    const parentPath = parts.join("/");
+    const parent = ensureDir(parentPath);
+    const node = { name, path, children: [], files: [] };
+    parent.children.push(node);
+    dirs.set(path, node);
+    return node;
+  };
+  for (const f of folders || []) ensureDir(f);
+  for (const f of files || []) {
+    const parts = f.path.split("/");
+    const fileName = parts.pop();
+    const dirPath = parts.join("/");
+    const dir = ensureDir(dirPath);
+    dir.files.push({ ...f, name: fileName });
+  }
+  const sortNode = (node) => {
+    node.children.sort((a, b) => a.name.localeCompare(b.name));
+    node.files.sort((a, b) => a.name.localeCompare(b.name));
+    node.children.forEach(sortNode);
+  };
+  sortNode(rootNode);
+  return rootNode;
+}
+
 export default function KnowledgeView() {
   const [files, setFiles] = useState([]);
+  const [folders, setFolders] = useState([]);
   const [summary, setSummary] = useState(null);
   const [current, setCurrent] = useState(null);
   const [content, setContent] = useState("");
   const [dirty, setDirty] = useState(false);
+  const [expanded, setExpanded] = useState(() => new Set(["", "docs"]));
+  const [selectedDir, setSelectedDir] = useState("");
 
   async function loadFiles(selectPath) {
     try {
       const res = await api("/api/knowledge/files");
       setFiles(res.files || []);
+      setFolders(res.folders || []);
       const s = await api("/api/knowledge/summary");
       setSummary(s.knowledge || null);
       if (selectPath) await openFile(selectPath);
@@ -28,12 +66,31 @@ export default function KnowledgeView() {
 
   useEffect(() => { loadFiles(); }, []);
 
+  const tree = useMemo(() => buildTree(files, folders), [files, folders]);
+
+  function toggleDir(path) {
+    setExpanded(prev => {
+      const next = new Set(prev);
+      if (next.has(path)) next.delete(path); else next.add(path);
+      return next;
+    });
+  }
+
   async function openFile(path) {
     try {
       const res = await api(`/api/knowledge/file?path=${encodeURIComponent(path)}`);
       setCurrent(path);
       setContent(res.content || "");
       setDirty(false);
+      const parts = path.split("/");
+      if (parts.length > 1) {
+        // expand ancestors
+        setExpanded(prev => {
+          const next = new Set(prev);
+          for (let i = 1; i < parts.length; i++) next.add(parts.slice(0, i).join("/"));
+          return next;
+        });
+      }
     } catch (e) { alert("打开失败：" + e.message); }
   }
 
@@ -61,23 +118,50 @@ export default function KnowledgeView() {
     } catch (e) { alert("删除失败：" + e.message); }
   }
 
-  async function create() {
-    const path = prompt("新文件路径（例如 docs/new_module.md 或 registers_new.yaml）");
-    if (!path || !path.trim()) return;
+  async function createFile() {
+    const base = selectedDir ? selectedDir + "/" : "";
+    const name = prompt("新文件路径（相对知识库根目录）", base + "new_file.md");
+    if (!name || !name.trim()) return;
     try {
       await api("/api/knowledge/file", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: path.trim(), content: "" }),
+        body: JSON.stringify({ path: name.trim(), content: "" }),
       });
-      await loadFiles(path.trim());
+      await loadFiles(name.trim());
     } catch (e) { alert("创建失败：" + e.message); }
+  }
+
+  async function createFolder() {
+    const base = selectedDir ? selectedDir + "/" : "";
+    const name = prompt("新文件夹路径（相对知识库根目录）", base + "new_dir");
+    if (!name || !name.trim()) return;
+    try {
+      await api("/api/knowledge/folder", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: name.trim() }),
+      });
+      setExpanded(prev => new Set(prev).add(name.trim()));
+      await loadFiles();
+    } catch (e) { alert("创建目录失败：" + e.message); }
+  }
+
+  async function removeFolder(path) {
+    if (!path || !confirm(`确定删除空目录 ${path}？`)) return;
+    try {
+      await api("/api/knowledge/folder/delete", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path }),
+      });
+      if (selectedDir === path) setSelectedDir("");
+      await loadFiles();
+    } catch (e) { alert("删除目录失败：" + e.message); }
   }
 
   async function upload(ev) {
     const file = ev.target.files?.[0];
     if (!file) return;
-    const def = (file.name.toLowerCase().endsWith(".md") ? "docs/" : "") + file.name;
-    const rel = prompt("上传到知识库的路径", def);
+    const base = selectedDir ? selectedDir + "/" : (file.name.toLowerCase().endsWith(".md") ? "docs/" : "");
+    const rel = prompt("上传到知识库的路径", base + file.name);
     ev.target.value = "";
     if (!rel || !rel.trim()) return;
     const fd = new FormData();
@@ -89,10 +173,63 @@ export default function KnowledgeView() {
     } catch (e) { alert("上传失败：" + e.message); }
   }
 
+  function renderDir(node, depth) {
+    const isRoot = node.path === "";
+    const isOpen = isRoot || expanded.has(node.path);
+    const isSelected = !isRoot && selectedDir === node.path;
+    const hasChildren = node.children.length > 0 || node.files.length > 0;
+    return (
+      <div key={node.path || "__root__"}>
+        {!isRoot && (
+          <div
+            onClick={() => setSelectedDir(node.path)}
+            className={`group flex cursor-pointer items-center gap-1 rounded px-1.5 py-1 text-[12px] ${
+              isSelected ? "bg-[var(--accent-soft)]" : "hover:bg-gray-50"}`}
+            style={{ paddingLeft: 6 + depth * 12 }}>
+            <button
+              onClick={(e) => { e.stopPropagation(); toggleDir(node.path); }}
+              className="flex-none rounded p-0.5 text-gray-400 hover:text-gray-700">
+              {isOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+            </button>
+            {isOpen
+              ? <FolderOpen size={13} className="flex-none text-[var(--accent)]" />
+              : <Folder size={13} className="flex-none text-amber-500" />}
+            <span className="truncate font-medium text-gray-700">{node.name}</span>
+            {!hasChildren && (
+              <button
+                onClick={(e) => { e.stopPropagation(); removeFolder(node.path); }}
+                title="删除空目录"
+                className="invisible ml-auto rounded p-0.5 text-gray-400 hover:text-red-600 group-hover:visible">
+                <Trash2 size={11} />
+              </button>
+            )}
+          </div>
+        )}
+        {(isRoot || isOpen) && (
+          <div>
+            {node.children.map(child => renderDir(child, isRoot ? 0 : depth + 1))}
+            {node.files.map(f => (
+              <button key={f.path} onClick={() => openFile(f.path)}
+                title={f.path}
+                className={`flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left text-[12px] transition-colors ${
+                  current === f.path ? "bg-[var(--accent-soft)] text-[var(--accent)]" : "text-gray-600 hover:bg-gray-50"}`}
+                style={{ paddingLeft: 8 + (isRoot ? 0 : depth + 1) * 12 }}>
+                <FileText size={12} className="flex-none text-gray-400" />
+                <span className="mono flex-1 truncate">{f.name}</span>
+                <span className="flex-none text-[10px] text-gray-400">{fmtSize(f.size)}</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div>
       <div className="mb-3 flex flex-wrap items-center gap-2">
-        <Btn onClick={create}><Plus size={13} /> 新建文件</Btn>
+        <Btn onClick={createFile}><Plus size={13} /> 新建文件</Btn>
+        <Btn onClick={createFolder}><FolderPlus size={13} /> 新建文件夹</Btn>
         <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border)] bg-white px-2.5 py-1.5 text-[13px] font-medium text-gray-700 hover:bg-gray-50">
           <Upload size={13} /> 上传文件
           <input type="file" className="hidden" onChange={upload} />
@@ -104,21 +241,21 @@ export default function KnowledgeView() {
           </span>
         )}
       </div>
-      <div className="grid grid-cols-[240px_1fr] gap-3">
-        <Panel className="max-h-[600px] overflow-y-auto p-1">
-          {files.length === 0 && <div className="p-3 text-[13px] text-gray-400">知识库为空</div>}
-          {files.map(f => (
-            <button key={f.path} onClick={() => openFile(f.path)}
-              className={`block w-full rounded-md px-2.5 py-2 text-left text-[12px] transition-colors ${
-                current === f.path ? "bg-[var(--accent-soft)]" : "hover:bg-gray-50"}`}>
-              <div className="mono flex items-center gap-1.5 break-all text-gray-800">
-                <FileText size={12} className="flex-none text-gray-400" />{f.path}
-              </div>
-              <div className="mt-0.5 text-[11px] text-gray-400">
-                {fmtSize(f.size)} · {new Date(f.modified * 1000).toLocaleString()}
-              </div>
-            </button>
-          ))}
+      <div className="grid grid-cols-[260px_1fr] gap-3">
+        <Panel className="max-h-[620px] overflow-y-auto p-1.5">
+          <div className="mb-1 flex items-center justify-between px-1.5 py-1">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-400">
+              目录{selectedDir ? ` · 当前 ${selectedDir}` : ""}
+            </span>
+            {selectedDir && (
+              <button onClick={() => setSelectedDir("")}
+                className="text-[11px] text-gray-400 hover:text-[var(--accent)]">根目录</button>
+            )}
+          </div>
+          {files.length === 0 && folders.length === 0 && (
+            <div className="p-3 text-[13px] text-gray-400">知识库为空</div>
+          )}
+          {renderDir(tree, 0)}
         </Panel>
         <Panel className="flex flex-col overflow-hidden">
           <div className="flex items-center gap-2 border-b border-[var(--border)] px-3 py-2">

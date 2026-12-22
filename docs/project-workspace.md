@@ -64,3 +64,25 @@ printf 'active: other_project\n' > workspace/project.yaml
 此前提交在仓库里的 `configs/local.json`、`fpga_autotest/cases/<project>*.py`、`evals/smoke_suite.py`、
 `examples/case_form_sample.md` 已移出 git，放入 `workspace/projects/1650L_1920/` 对应的子目录，
 作为本地示例保留（未跟踪）。
+
+## 测试环境 / 平台管理
+
+每个项目可维护多个测试环境，存放在未跟踪的项目目录：
+
+```
+workspace/projects/<project>/
+  environments/<id>.json      # 单个环境的设备、固件、模拟器、运行策略、可选 AI 配置
+  environments.yaml           # active: <id>
+```
+
+- 环境字段：`name/description/tags/status`、`dut`（`dut_id` 逻辑引用键 +
+  `board_id/serial_no/hardware_rev` 物理资产属性）、`targets`（按目标覆盖连接与超时）、
+  `firmware`、`sim`（含 `autostart/port/faults`）、`ftp`、`run_policy`、可选 `llm`。
+- 环境的 `targets` 整体替换项目 `config.json` 中的目标定义（字段可在界面编辑）；
+  其他字段按字段合并且优先于项目默认。
+- 运行接口 `POST /api/agent/run` 可传 `environment_id`；不传则使用当前激活环境。
+  运行记录 `meta.environment` 保存环境快照（凭据脱敏）。
+- 管理 API：`GET/POST /api/environments`、`GET/PUT /api/environments/<id>`、
+  `POST /api/environments/<id>/{activate,duplicate,delete,check}`。
+  连通性检测：模拟器环境直接通过；硬件环境对每个 target 做 TCP 探测并更新状态
+  （`online/offline`）。API 永不回显 `llm.api_key`、`ftp.passwd`。

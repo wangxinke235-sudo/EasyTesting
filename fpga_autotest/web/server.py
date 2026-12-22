@@ -101,6 +101,11 @@ def _chat_topic(action: str, *, cases: list[str] | None = None, tag: str = "",
     return "对话指令"
 
 
+
+def total_is_sim(cfg: PlatformConfig) -> bool:
+    return bool((cfg.sim or {}).get("autostart"))
+
+
 class AgentService:
     """Owns the agent database and active background runs."""
 
@@ -124,6 +129,148 @@ class AgentService:
         self._runners: dict[str, AgentRunner] = {}
         self._threads: dict[str, threading.Thread] = {}
         self._lock = threading.Lock()
+        self._env_store = None
+        self.environment_store = self._resolve_environment_store()
+
+    # ---- platform / environment management ------------------------------
+    def _resolve_environment_store(self):
+        from ..framework.environment import EnvironmentStore
+        try:
+            from ..framework.project import load_project
+            project = load_project()
+        except FileNotFoundError:
+            return None
+        return EnvironmentStore(project.root, project.name)
+
+    def _env_json(self, env, *, include_config_summary: bool = False) -> dict[str, Any]:
+        data = env.to_dict(redact=True)
+        data["default"] = (env.id == (self.environment_store.active_id()
+                                      if self.environment_store else None))
+        if include_config_summary:
+            try:
+                cfg = self.effective_config_for_environment(env.id)
+                data["effective"] = {
+                    "dut_id": cfg.dut_id,
+                    "targets": sorted(cfg.targets.keys()),
+                    "target_hosts": {
+                        n: f"{tc.conn.get('host', '')}:{tc.conn.get('port', '')}"
+                        for n, tc in cfg.targets.items()
+                    },
+                    "sim_autostart": bool(cfg.sim.get("autostart")),
+                    "firmware_branch": str(cfg.firmware.__dict__.get("branch", "")),
+                    "llm_model": str((cfg.llm or {}).get("model", "")),
+                    "llm_configured": bool((cfg.llm or {}).get("model") and
+                                           (cfg.llm or {}).get("base_url")),
+                }
+            except Exception as exc:  # noqa: BLE001
+                data["effective"] = {"error": str(exc)}
+        return data
+
+    def list_environments(self) -> list[dict[str, Any]]:
+        store = self.environment_store
+        if store is None:
+            return []
+        return [self._env_json(env, include_config_summary=True) for env in store.list()]
+
+    def get_environment(self, env_id: str) -> dict[str, Any] | None:
+        store = self.environment_store
+        if store is None:
+            return None
+        env = store.get(env_id)
+        if env is None:
+            return None
+        return self._env_json(env, include_config_summary=True)
+
+    def create_environment(self, data: dict[str, Any]) -> dict[str, Any]:
+        store = self.environment_store
+        if store is None:
+            raise ValueError("project workspace not available")
+        env = store.create(data or {})
+        return self._env_json(env, include_config_summary=True)
+
+    def update_environment(self, env_id: str, data: dict[str, Any]) -> dict[str, Any]:
+        store = self.environment_store
+        if store is None:
+            raise ValueError("project workspace not available")
+        env = store.update(env_id, data or {})
+        return self._env_json(env, include_config_summary=True)
+
+    def delete_environment(self, env_id: str) -> bool:
+        store = self.environment_store
+        if store is None:
+            return False
+        return store.delete(env_id)
+
+    def activate_environment(self, env_id: str) -> dict[str, Any]:
+        store = self.environment_store
+        if store is None:
+            raise ValueError("project workspace not available")
+        env = store.set_active(env_id)
+        return self._env_json(env, include_config_summary=True)
+
+    def duplicate_environment(self, env_id: str) -> dict[str, Any]:
+        store = self.environment_store
+        if store is None:
+            raise ValueError("project workspace not available")
+        env = store.duplicate(env_id)
+        return self._env_json(env, include_config_summary=True)
+
+    def effective_config_for_environment(self, env_id: str | None = None):
+        """Base project config overlaid with the given (or active) environment."""
+        base = self.config
+        store = self.environment_store
+        if store is None:
+            return base
+        env = store.get(env_id) if env_id else store.active()
+        if env is None:
+            return base
+        return store.overlay_config(base, env)
+
+    def check_environment(self, env_id: str) -> dict[str, Any]:
+        """Lightweight connectivity check: simulate (always ok) or TCP probe targets."""
+        store = self.environment_store
+        if store is None:
+            raise ValueError("project workspace not available")
+        env = store.get(env_id)
+        if env is None:
+            raise KeyError(f"environment not found: {env_id}")
+        cfg = store.overlay_config(self.config, env)
+        import socket
+        results: dict[str, Any] = {}
+        if total_is_sim(cfg):
+            results["mode"] = "simulator"
+            results["ok"] = True
+            results["sim"] = {"autostart": bool(cfg.sim.get("autostart")),
+                              "port": cfg.sim.get("port", 0)}
+        else:
+            results["mode"] = "hardware"
+            all_ok = True
+            for name, tc in cfg.targets.items():
+                host = str(tc.conn.get("host", ""))
+                port = int(tc.conn.get("port", 0) or 0)
+                t0 = time.time()
+                ok = False
+                err = ""
+                try:
+                    with socket.create_connection((host, port), timeout=min(3.0, float(tc.read_timeout) + 2.0)):
+                        ok = True
+                except OSError as exc:
+                    err = f"{type(exc).__name__}: {exc}"
+                all_ok = all_ok and ok
+                results[name] = {
+                    "host": host, "port": port, "ok": ok,
+                    "latency_ms": round((time.time() - t0) * 1000, 1),
+                    "error": err,
+                }
+            results["ok"] = all_ok
+        # persist last check status
+        try:
+            status = "online" if results.get("ok") else "offline"
+            store.update(env_id, {"status": status})
+        except Exception:  # noqa: BLE001
+            pass
+        results["status"] = "online" if results.get("ok") else "offline"
+        return results
 
     def knowledge_summary(self) -> dict[str, Any] | None:
         try:
@@ -154,6 +301,48 @@ class AgentService:
                 "group": "docs" if rel.startswith("docs/") else "config",
             })
         return out
+
+    def knowledge_folders(self) -> list[str]:
+        root = self.knowledge_dir
+        if not root.is_dir():
+            return []
+        out: list[str] = []
+        for p in sorted(root.rglob("*")):
+            if p.is_dir() and not any(part.startswith(".") for part in p.relative_to(root).parts):
+                out.append(p.relative_to(root).as_posix())
+        return out
+
+    def knowledge_mkdir(self, rel: str) -> Path:
+        root = self.knowledge_dir.resolve()
+        root.mkdir(parents=True, exist_ok=True)
+        rel = rel.strip().strip("/")
+        if not rel:
+            raise ValueError("missing folder path")
+        target = (root / rel).resolve()
+        try:
+            target.relative_to(root)
+        except ValueError as exc:
+            raise ValueError("invalid folder path") from exc
+        target.mkdir(parents=True, exist_ok=True)
+        return target
+
+    def knowledge_rmdir(self, rel: str) -> bool:
+        root = self.knowledge_dir.resolve()
+        rel = rel.strip().strip("/")
+        if not rel:
+            return False
+        target = (root / rel).resolve()
+        try:
+            target.relative_to(root)
+        except ValueError:
+            return False
+        if not target.is_dir() or target == root:
+            return False
+        try:
+            target.rmdir()  # only empty directories
+        except OSError:
+            raise ValueError("目录非空，请先删除其中的文件")
+        return True
 
     def knowledge_path(self, rel: str) -> Path | None:
         root = self.knowledge_dir.resolve()
@@ -205,7 +394,8 @@ class AgentService:
 
     def start_run(self, case_names: list[str] | None = None, *,
                   sim: bool | None = None, client_id: str | None = None,
-                  faults: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+                  faults: list[dict[str, Any]] | None = None,
+                  environment_id: str | None = None) -> dict[str, Any]:
         if self._registry is not None:
             all_cases, by_name = self._registry.cases, self._registry.by_name
         else:
@@ -222,13 +412,24 @@ class AgentService:
 
         # deep-copy config so simulator redirection does not leak between runs
         import copy
-        cfg = copy.deepcopy(self.config)
-        cfg.llm = self.effective_llm_config(client_id)
+        env_used = None
+        store = self.environment_store
+        if store is not None:
+            env = store.get(environment_id) if environment_id else store.active()
+            if env is not None:
+                env_used = env
+        if env_used is not None:
+            cfg = store.overlay_config(self.config, env_used)
+        else:
+            cfg = copy.deepcopy(self.config)
+        # per-tab LLM override takes precedence over environment/project config
+        cfg.llm = {**(cfg.llm or {}), **self.effective_llm_config(client_id)}
         if faults:
             cfg.sim = dict(cfg.sim or {})
             cfg.sim["faults"] = faults
         runner = make_agent_runner(cfg, store=self.store, run_id=run_id,
-                                   knowledge_dir=self.knowledge_dir)
+                                   knowledge_dir=self.knowledge_dir,
+                                   environment=env_used.to_dict(redact=True) if env_used else None)
         with self._lock:
             self._runners[run_id] = runner
 
@@ -627,7 +828,14 @@ def _make_handler(service: AgentService):
                 self._send_file(STATIC_DIR / "index.html", "text/html; charset=utf-8")
                 return
             if path == "/api/health":
-                self._send_json({"ok": True, "dut_id": service.config.dut_id})
+                active_env = None
+                if service.environment_store is not None:
+                    env = service.environment_store.active()
+                    if env is not None:
+                        active_env = {"id": env.id, "name": env.name,
+                                      "dut_id": env.dut.get("dut_id", "")}
+                self._send_json({"ok": True, "dut_id": service.config.dut_id,
+                                 "environment": active_env})
                 return
             if path == "/api/cases":
                 if service._registry is not None:
@@ -645,7 +853,8 @@ def _make_handler(service: AgentService):
                 self._send_json({"knowledge": service.knowledge_summary()})
                 return
             if path == "/api/knowledge/files":
-                self._send_json({"files": service.knowledge_files()})
+                self._send_json({"files": service.knowledge_files(),
+                                 "folders": service.knowledge_folders()})
                 return
             if path == "/api/knowledge/file":
                 rel = (qs.get("path") or [""])[0]
@@ -671,6 +880,22 @@ def _make_handler(service: AgentService):
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+                return
+            if path == "/api/environments":
+                self._send_json({
+                    "environments": service.list_environments(),
+                    "active_id": service.environment_store.active_id() if service.environment_store else None,
+                    "project": service.environment_store.project_name if service.environment_store else "",
+                })
+                return
+            if path.startswith("/api/environments/"):
+                env_id = path[len("/api/environments/"):]
+                env = service.get_environment(env_id)
+                if env is None:
+                    self._send_json({"error": "environment not found"}, 404)
+                    return
+                self._send_json({"environment": env,
+                                 "active_id": service.environment_store.active_id()})
                 return
             if path == "/api/settings/llm":
                 self._send_json({"llm": service.llm_status(self._client_id())})
@@ -732,6 +957,24 @@ def _make_handler(service: AgentService):
                 return
             self._send_json({"error": "not found"}, 404)
 
+        def do_PUT(self) -> None:  # noqa: N802
+            parsed = urlparse(self.path)
+            path = parsed.path
+            if path.startswith("/api/environments/"):
+                env_id = path[len("/api/environments/"):]
+                body = self._read_body()
+                try:
+                    env = service.update_environment(env_id, body)
+                except KeyError as exc:
+                    self._send_json({"error": str(exc)}, 404)
+                    return
+                except ValueError as exc:
+                    self._send_json({"error": str(exc)}, 400)
+                    return
+                self._send_json({"environment": env})
+                return
+            self._send_json({"error": "not found"}, 404)
+
         def do_POST(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
             path = parsed.path
@@ -743,7 +986,8 @@ def _make_handler(service: AgentService):
                 try:
                     res = service.start_run(cases, sim=body.get("sim"),
                                             client_id=self._client_id(),
-                                            faults=body.get("faults"))
+                                            faults=body.get("faults"),
+                                            environment_id=body.get("environment_id"))
                 except ValueError as exc:
                     self._send_json({"error": str(exc)}, 400)
                     return
@@ -753,6 +997,29 @@ def _make_handler(service: AgentService):
                 run_id = path[len("/api/agent/runs/"):-len("/cancel")]
                 ok = service.cancel_run(run_id)
                 self._send_json({"cancelled": ok}, 200 if ok else 404)
+                return
+            if path == "/api/knowledge/folder":
+                body = self._read_body()
+                rel = str(body.get("path", "")).strip()
+                if not rel:
+                    self._send_json({"error": "missing path"}, 400)
+                    return
+                try:
+                    service.knowledge_mkdir(rel)
+                except ValueError as exc:
+                    self._send_json({"error": str(exc)}, 400)
+                    return
+                self._send_json({"ok": True, "path": rel.strip().strip("/")})
+                return
+            if path == "/api/knowledge/folder/delete":
+                body = self._read_body()
+                rel = str(body.get("path", "")).strip()
+                try:
+                    ok = service.knowledge_rmdir(rel) if rel else False
+                except ValueError as exc:
+                    self._send_json({"error": str(exc)}, 400)
+                    return
+                self._send_json({"deleted": ok}, 200 if ok else 404)
                 return
             if path == "/api/knowledge/file":
                 body = self._read_body()
@@ -798,6 +1065,63 @@ def _make_handler(service: AgentService):
                 rel = str(body.get("path", "")).strip()
                 ok = service.knowledge_delete(rel) if rel else False
                 self._send_json({"deleted": ok}, 200 if ok else 404)
+                return
+            if path == "/api/environments":
+                body = self._read_body()
+                try:
+                    env = service.create_environment(body)
+                except (ValueError, KeyError) as exc:
+                    self._send_json({"error": str(exc)}, 400)
+                    return
+                self._send_json({"environment": env}, 201)
+                return
+            if path.startswith("/api/environments/") and path.endswith("/activate"):
+                env_id = path[len("/api/environments/"):-len("/activate")]
+                try:
+                    env = service.activate_environment(env_id)
+                except KeyError as exc:
+                    self._send_json({"error": str(exc)}, 404)
+                    return
+                self._send_json({"environment": env, "ok": True})
+                return
+            if path.startswith("/api/environments/") and path.endswith("/duplicate"):
+                env_id = path[len("/api/environments/"):-len("/duplicate")]
+                try:
+                    env = service.duplicate_environment(env_id)
+                except KeyError as exc:
+                    self._send_json({"error": str(exc)}, 404)
+                    return
+                self._send_json({"environment": env}, 201)
+                return
+            if path.startswith("/api/environments/") and path.endswith("/check"):
+                env_id = path[len("/api/environments/"):-len("/check")]
+                try:
+                    result = service.check_environment(env_id)
+                except KeyError as exc:
+                    self._send_json({"error": str(exc)}, 404)
+                    return
+                self._send_json(result)
+                return
+            if path.startswith("/api/environments/") and path.endswith("/delete"):
+                env_id = path[len("/api/environments/"):-len("/delete")]
+                ok = service.delete_environment(env_id)
+                self._send_json({"deleted": ok,
+                                 "active_id": service.environment_store.active_id()
+                                 if service.environment_store else None},
+                                200 if ok else 404)
+                return
+            if path.startswith("/api/environments/"):
+                env_id = path[len("/api/environments/"):]
+                body = self._read_body()
+                try:
+                    env = service.update_environment(env_id, body)
+                except KeyError as exc:
+                    self._send_json({"error": str(exc)}, 404)
+                    return
+                except ValueError as exc:
+                    self._send_json({"error": str(exc)}, 400)
+                    return
+                self._send_json({"environment": env})
                 return
             if path == "/api/settings/llm/discover":
                 body = self._read_body()

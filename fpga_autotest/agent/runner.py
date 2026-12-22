@@ -33,8 +33,10 @@ class AgentRunner:
         llm: LlmClient | None = None,
         run_root: Path | None = None,
         emit: Any = None,
+        environment: dict[str, Any] | None = None,
     ) -> None:
         self.config = config
+        self.environment = environment
         self.store = store
         self.run_id = run_id
         self.kb = knowledge
@@ -78,6 +80,7 @@ class AgentRunner:
             "knowledge": self.kb.summary() if self.kb else None,
             "llm": llm_meta,
             "faults": self.config.sim.get("faults") or None,
+            "environment": self.environment,
         })
         self.event("run_start", f"开始执行 {len(case_classes)} 个用例",
                    f"run_id={self.run_id}")
@@ -202,7 +205,8 @@ class AgentRunner:
 def make_agent_runner(config: PlatformConfig, *, store: AgentStore,
                       run_id: str | None = None,
                       knowledge_dir: str | Path | None = None,
-                      emit: Any = None) -> AgentRunner:
+                      emit: Any = None,
+                      environment: dict[str, Any] | None = None) -> AgentRunner:
     kb = None
     if knowledge_dir:
         try:
@@ -218,4 +222,5 @@ def make_agent_runner(config: PlatformConfig, *, store: AgentStore,
         knowledge=kb,
         llm=llm,
         emit=emit,
+        environment=environment,
     )

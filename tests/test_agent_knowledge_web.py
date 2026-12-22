@@ -668,6 +668,102 @@ def test_chat_conversations_history_and_new_command(web_server) -> None:
     assert deleted.json()["deleted"] is True
 
 
+def test_environment_store_and_api(web_server, tmp_path: Path) -> None:
+    base, service = web_server
+    # point the service at an isolated project environment store
+    from fpga_autotest.framework.environment import EnvironmentStore
+    project_root = tmp_path / "proj"
+    project_root.mkdir()
+    service.environment_store = EnvironmentStore(project_root, "demo")
+    s = requests.Session()
+    s.trust_env = False
+
+    # empty initially
+    r = s.get(f"{base}/api/environments", timeout=5).json()
+    assert r["environments"] == [] and r["active_id"] is None
+
+    # create first -> auto active
+    created = s.post(f"{base}/api/environments", json={
+        "name": "SIM 环境", "tags": "smoke, local",
+        "dut": {"dut_id": "DUT-SIM-1", "board_id": "BB-1", "serial_no": "SN-1",
+                "hardware_rev": "revA"},
+        "targets": {"ipu": {"conn": {"host": "127.0.0.1", "port": 2323},
+                            "idle_resp": "Huawei LiteOS #", "read_timeout": 0.3}},
+        "sim": {"autostart": True, "port": 0},
+        "run_policy": {"timeout_s": 30, "retries": 1, "auto_diagnose": True},
+        "llm": {"base_url": "http://x/v1", "model": "m", "api_key": "secret"},
+    }, timeout=5).json()["environment"]
+    assert created["id"]
+    assert created["default"] is True
+    assert created["dut"]["serial_no"] == "SN-1"
+
+    # secrets are never echoed
+    assert "api_key" not in created["llm"]
+    assert created["llm"]["has_api_key"] is True
+    listed = s.get(f"{base}/api/environments", timeout=5).json()
+    assert listed["active_id"] == created["id"]
+    assert listed["environments"][0]["effective"]["dut_id"] == "DUT-SIM-1"
+
+    # update: blank api_key keeps the stored secret
+    updated = s.put(f"{base}/api/environments/{created['id']}",
+                    json={"name": "SIM 环境 2", "llm": {"base_url": "http://x/v1",
+                                                      "model": "m2", "api_key": ""}},
+                    timeout=5).json()["environment"]
+    assert updated["name"] == "SIM 环境 2"
+    assert updated["llm"]["model"] == "m2"
+    assert updated["llm"]["has_api_key"] is True
+
+    # duplicate + activate + delete
+    dup = s.post(f"{base}/api/environments/{created['id']}/duplicate", timeout=5).json()["environment"]
+    assert dup["id"] != created["id"]
+    act = s.post(f"{base}/api/environments/{dup['id']}/activate", timeout=5).json()
+    assert act["ok"] is True and act["environment"]["default"] is True
+    deleted = s.post(f"{base}/api/environments/{dup['id']}/delete", timeout=5).json()
+    assert deleted["deleted"] is True and deleted["active_id"] == created["id"]
+
+    # connectivity check on simulator environment
+    check = s.post(f"{base}/api/environments/{created['id']}/check", timeout=10).json()
+    assert check["ok"] is True and check["mode"] == "simulator"
+
+    # running with environment_id records a snapshot in run meta
+    run = s.post(f"{base}/api/agent/run",
+                 json={"cases": ["LOCAL_STATUS"], "environment_id": created["id"]}, timeout=5).json()
+    deadline = time.time() + 30
+    data = None
+    while time.time() < deadline:
+        data = s.get(f"{base}/api/agent/runs/{run['run_id']}", timeout=5).json()
+        if data["run"].get("finished_at"):
+            break
+        time.sleep(0.2)
+    assert data["run"]["verdict"] == "pass"
+    env_meta = data["run"]["meta"]["environment"]
+    assert env_meta["id"] == created["id"] and env_meta["dut"]["dut_id"] == "DUT-SIM-1"
+
+
+def test_knowledge_folder_crud(web_server) -> None:
+    base, service = web_server
+    s = requests.Session()
+    s.trust_env = False
+    mk = s.post(f"{base}/api/knowledge/folder", json={"path": "docs/sub/part"}, timeout=5)
+    assert mk.status_code == 200
+    w = s.post(f"{base}/api/knowledge/file",
+               json={"path": "docs/sub/part/note.md", "content": "# note"}, timeout=5)
+    assert w.status_code == 200
+    files = s.get(f"{base}/api/knowledge/files", timeout=5).json()
+    assert "docs/sub" in files["folders"] and "docs/sub/part" in files["folders"]
+    assert any(f["path"] == "docs/sub/part/note.md" for f in files["files"])
+    # non-empty folder cannot be removed
+    bad = s.post(f"{base}/api/knowledge/folder/delete", json={"path": "docs/sub/part"}, timeout=5)
+    assert bad.status_code == 400
+    assert s.post(f"{base}/api/knowledge/delete",
+                  json={"path": "docs/sub/part/note.md"}, timeout=5).json()["deleted"] is True
+    ok = s.post(f"{base}/api/knowledge/folder/delete", json={"path": "docs/sub/part"}, timeout=5)
+    assert ok.json()["deleted"] is True
+    # traversal blocked
+    evil = s.post(f"{base}/api/knowledge/folder", json={"path": "../evil"}, timeout=5)
+    assert evil.status_code == 400
+
+
 def test_interrupted_runs_marked_on_startup(tmp_path: Path) -> None:
     store_path = tmp_path / "agent.db"
     store = AgentStore(store_path)
