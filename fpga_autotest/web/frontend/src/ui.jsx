@@ -62,7 +62,7 @@ export function Panel({ className, children }) {
 export function SectionTitle({ children, right }) {
   return (
     <div className="flex items-center justify-between mb-2">
-      <h3 className="text-[11px] font-semibold uppercase tracking-wider text-gray-400">{children}</h3>
+      <h3 className="whitespace-nowrap text-[11px] font-semibold uppercase tracking-wider text-gray-400">{children}</h3>
       {right}
     </div>
   );

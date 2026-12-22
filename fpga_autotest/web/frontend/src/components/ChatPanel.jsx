@@ -225,17 +225,19 @@ export default function ChatPanel({ llmStatus, onRunStarted, onOpenSettings }) {
   let lastTopic = "";
   return (
     <aside className="flex h-full min-h-0 flex-col border-l border-[var(--border)] bg-white">
-      <div className="flex items-center gap-2 border-b border-[var(--border)] px-3 py-2.5">
-        <Bot size={15} className="text-[var(--accent)]" />
-        <h2 className="text-[13px] font-semibold">对话指令</h2>
+      <div className="flex flex-nowrap items-center gap-1.5 overflow-hidden border-b border-[var(--border)] px-2.5 py-2.5">
+        <Bot size={15} className="flex-none text-[var(--accent)]" />
+        <h2 className="whitespace-nowrap text-[13px] font-semibold">对话指令</h2>
         {llmStatus?.configured
-          ? <Badge tone="pass" dot>{llmStatus.scope === "client" ? "AI 已启用 · 本页" : "AI 已启用"}</Badge>
-          : <Badge tone="warn">AI 未配置</Badge>}
-        <div className="flex-1" />
-        <Btn variant="ghost" onClick={newConversation} title="新开对话（也可发送 /new）" className="px-1.5"><Plus size={14} /></Btn>
-        <Btn variant="ghost" onClick={() => setShowHistory(v => !v)} title="历史对话" className="px-1.5"><MessageSquare size={14} /></Btn>
-        <Btn variant="ghost" onClick={onOpenSettings} title="AI 设置" className="px-1.5"><Settings size={14} /></Btn>
-        <Btn variant="ghost" onClick={clearChat} title="清空当前对话" className="px-1.5"><Trash2 size={14} /></Btn>
+          ? <Badge tone="pass" dot className="whitespace-nowrap" title={llmStatus.scope === "client" ? "AI 已启用（本页设置）" : "AI 已启用（服务端设置）"}>
+              {llmStatus.scope === "client" ? "AI · 本页" : "AI 已启用"}
+            </Badge>
+          : <Badge tone="warn" className="whitespace-nowrap">AI 未配置</Badge>}
+        <div className="min-w-0 flex-1" />
+        <Btn variant="ghost" onClick={newConversation} title="新开对话（也可发送 /new）" className="flex-none px-1.5"><Plus size={14} /></Btn>
+        <Btn variant="ghost" onClick={() => setShowHistory(v => !v)} title="历史对话" className="flex-none px-1.5"><MessageSquare size={14} /></Btn>
+        <Btn variant="ghost" onClick={onOpenSettings} title="AI 设置" className="flex-none px-1.5"><Settings size={14} /></Btn>
+        <Btn variant="ghost" onClick={clearChat} title="清空当前对话" className="flex-none px-1.5"><Trash2 size={14} /></Btn>
       </div>
 
       {showHistory && (
@@ -317,8 +319,8 @@ export default function ChatPanel({ llmStatus, onRunStarted, onOpenSettings }) {
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(input); }
           }}
-          rows={2}
-          placeholder="例如：运行全部用例 / 定位 CASE_ID / /new 新对话"
+          rows={1}
+          placeholder="输入指令（/new 开新对话）"
           className="min-h-[42px] max-h-[120px] flex-1 resize-none rounded-md border border-[var(--border)] px-2.5 py-2 text-[13px] outline-none focus:border-[var(--accent)]"
         />
         <Btn type="submit" variant="primary" disabled={busy || !input.trim()} className="self-end">
