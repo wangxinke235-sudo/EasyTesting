@@ -9,6 +9,8 @@ class TargetConfig:
     name: str
     conn: dict[str, Any]
     idle_resp: str
+    protocol: str = "telnet"
+    auth: dict[str, Any] = field(default_factory=dict)
     log_prefix: str = "logs"
     send_chunk_size: int = 4
     send_chunk_delay: float = 0.002

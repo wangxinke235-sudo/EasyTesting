@@ -798,3 +798,159 @@ def test_discover_models_with_fake_endpoint(web_server) -> None:
         assert r["models"] == ["m1", "m2"]
     finally:
         srv.shutdown(); srv.server_close()
+
+
+def test_knowledge_layered_common_and_project(tmp_path: Path) -> None:
+    common = tmp_path / "common"
+    common.mkdir()
+    (common / "address_map.yaml").write_text(
+        "addresses:\n  - name: COMMON_REG\n    base: 0x1000\n    description: common address\n"
+        "  - name: SHARED_REG\n    base: 0x2000\n    description: from common\n",
+        encoding="utf-8")
+    (common / "registers.yaml").write_text(
+        "registers:\n  - name: SHARED_REG\n    base: COMMON_REG\n    offset: '0x10'\n"
+        "    description: common definition\n  - name: COMMON_ONLY\n    base: COMMON_REG\n"
+        "    offset: '0x20'\n    description: common only reg\n",
+        encoding="utf-8")
+    (common / "project.yaml").write_text("name: common-base\n", encoding="utf-8")
+    (common / "docs").mkdir()
+    (common / "docs" / "general.md").write_text("通用调试规范说明。", encoding="utf-8")
+
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / "project.yaml").write_text("name: proj-x\n", encoding="utf-8")
+    (project / "address_map.yaml").write_text(
+        "addresses:\n  - name: SHARED_REG\n    base: 0x3000\n    description: project override\n",
+        encoding="utf-8")
+    (project / "registers.yaml").write_text(
+        "registers:\n  - name: SHARED_REG\n    base: SHARED_REG\n    offset: '0x14'\n"
+        "    description: project definition\n",
+        encoding="utf-8")
+    (project / "docs").mkdir()
+    (project / "docs" / "general.md").write_text("项目覆盖后的通用文档说明。", encoding="utf-8")
+    (project / "docs" / "module.md").write_text("项目专属模块文档。", encoding="utf-8")
+
+    kb = KnowledgeBase.load_layered(project, common)
+    summary = kb.summary()
+    assert summary["project"] == "proj-x"
+    # project entry overrides same-named common entry, common-only entries remain
+    addr = kb.find_address("SHARED_REG")
+    assert addr and addr.base == 0x3000 and addr.description == "project override"
+    assert kb.find_address("COMMON_REG") is not None
+    regs = {r.name: r for r in kb.registers}
+    assert regs["SHARED_REG"].offset == 0x14 and regs["SHARED_REG"].description == "project definition"
+    assert "COMMON_ONLY" in regs
+    # docs: common doc is prefixed and overridden by same-name project doc
+    docs = kb.docs
+    assert "common/general" not in docs
+    assert docs["general"].startswith("项目覆盖")
+    assert "module" in docs
+    assert summary["project_docs"] == ["general", "module"]
+    # search merges both layers; common docs without a project override stay searchable
+    assert kb.search("项目覆盖") and kb.search("项目覆盖")[0]["kind"] == "doc"
+    assert any(h.get("name") == "COMMON_ONLY" for h in kb.search("COMMON_ONLY"))
+
+
+def test_environment_endpoints_ssh_and_telnet(tmp_path: Path) -> None:
+    from fpga_autotest.framework.environment import EnvironmentStore
+    st = EnvironmentStore(tmp_path, "demo")
+    env = st.create({
+        "name": "ASIC A",
+        "endpoints": [
+            {"id": "ipu0", "role": "ipu", "protocol": "telnet", "host": "10.0.0.1",
+             "port": 2002, "prompt": "LiteOS #", "read_timeout": 0.3, "hang_timeout": 30},
+            {"id": "cpu0", "role": "cpu", "protocol": "ssh", "host": "10.0.0.1",
+             "port": 22, "prompt": "# ", "auth": {"username": "root", "password": "pw"}},
+            {"id": "bmc0", "role": "bmc", "protocol": "ssh", "host": "10.0.0.2",
+             "port": 22, "prompt": "~ # ", "auth": {"username": "admin", "password": "pw2"}},
+        ],
+        "role_bindings": {"ipu": "ipu0", "cpu": "cpu0", "bmc": "bmc0"},
+    })
+    d = env.to_dict(redact=True)
+    assert "password" not in d["endpoints"][1]["auth"]
+    assert d["endpoints"][1]["auth"]["has_password"] is True
+    assert "password" in env.to_dict(redact=False)["endpoints"][1]["auth"]
+
+    cfg = st.overlay_config(_local_config(), env)
+    assert set(cfg.targets) == {"ipu", "cpu", "bmc"}
+    assert cfg.targets["ipu"].protocol == "telnet"
+    assert cfg.targets["cpu"].protocol == "ssh"
+    assert cfg.targets["cpu"].auth["username"] == "root"
+    assert cfg.targets["cpu"].auth["password"] == "pw"
+    assert cfg.targets["bmc"].conn["host"] == "10.0.0.2"
+    assert cfg.targets["cpu"].idle_resp == "# "
+
+    # blank password on update keeps the stored password
+    updated = st.update(env.id, {"endpoints": [
+        {"id": "cpu0", "role": "cpu", "protocol": "ssh", "host": "10.0.0.1",
+         "port": 2222, "prompt": "# ", "auth": {"username": "root", "password": ""}},
+    ]})
+    assert updated.endpoints[0]["port"] == 2222
+    assert updated.endpoints[0]["auth"]["password"] == "pw"
+
+    # legacy targets migrate into an endpoint binding
+    legacy = st.create({
+        "name": "Legacy",
+        "targets": {"ipu": {"conn": {"host": "1.2.3.4", "port": 2323},
+                             "idle_resp": "Huawei LiteOS #", "read_timeout": 0.3}},
+    })
+    assert len(legacy.endpoints) == 1
+    assert legacy.endpoints[0]["host"] == "1.2.3.4"
+    assert legacy.role_bindings.get("ipu") == legacy.endpoints[0]["id"]
+    cfg2 = st.overlay_config(_local_config(), legacy)
+    assert cfg2.targets["ipu"].conn["host"] == "1.2.3.4"
+
+
+@pytest.mark.asyncio
+async def test_ssh_target_runs_command_with_asyncssh_server(tmp_path: Path) -> None:
+    """SshTargetMachine talks to an asyncssh shell server with prompt framing."""
+    import asyncssh
+    from fpga_autotest.framework.target_machine import create_target
+    from fpga_autotest.framework.config import TargetConfig
+
+    async def shell(process):
+        process.stdout.write("mock # ")
+        async for line in process.stdin:
+            cmd = line.strip()
+            if cmd == "cur_freq":
+                process.stdout.write("core 0 freq is 1600\r\nmock # ")
+            elif cmd:
+                process.stdout.write(f"echo {cmd}\r\nmock # ")
+            else:
+                process.stdout.write("mock # ")
+        process.exit(0)
+
+    class _Server(asyncssh.SSHServer):
+        def begin_auth(self, username: str) -> bool:
+            return True
+
+        def password_auth_supported(self) -> bool:
+            return True
+
+        def validate_password(self, username: str, password: str) -> bool:
+            return username == "root" and password == "pw"
+
+    host_key = asyncssh.generate_private_key("ssh-ed25519")
+    ssh_srv = await asyncssh.create_server(
+        _Server, "127.0.0.1", 0, server_host_keys=[host_key],
+        process_factory=shell,
+    )
+    port = ssh_srv.sockets[0].getsockname()[1]
+    try:
+        cfg = TargetConfig(
+            name="cpu", conn={"host": "127.0.0.1", "port": port, "connect_minwait": 0.1},
+            idle_resp="mock #", protocol="ssh",
+            auth={"username": "root", "password": "pw"},
+            read_timeout=0.3, hang_timeout=10, post_send_delay=0.01,
+            send_chunk_size=64, log_prefix=str(tmp_path / "logs"),
+        )
+        tm = await create_target(cfg)
+        try:
+            assert await tm.is_ready(timeout=5)
+            out = await tm.run_command("cur_freq", timeout=5)
+            assert any("core 0 freq is 1600" in line for line in out)
+        finally:
+            await tm.disconnect()
+    finally:
+        ssh_srv.close()
+        await ssh_srv.wait_closed()

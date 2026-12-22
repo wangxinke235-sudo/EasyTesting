@@ -47,7 +47,10 @@ class Environment:
     dut: dict[str, Any] = field(default_factory=lambda: {
         "dut_id": "", "board_id": "", "serial_no": "", "hardware_rev": "",
     })
-    # Overlay onto project config.json (targets / firmware / sim / ftp / llm / case_options)
+    # Connection endpoints (multiple ports per environment) + role -> endpoint id
+    endpoints: list[dict[str, Any]] = field(default_factory=list)
+    role_bindings: dict[str, str] = field(default_factory=dict)
+    # Legacy single-target overlay, auto-migrated into endpoints on load
     targets: dict[str, Any] = field(default_factory=dict)
     firmware: dict[str, Any] = field(default_factory=dict)
     sim: dict[str, Any] = field(default_factory=dict)
@@ -66,7 +69,10 @@ class Environment:
             "id": self.id, "name": self.name, "project": self.project,
             "description": self.description, "tags": list(self.tags),
             "default": self.default, "status": self.status,
-            "dut": dict(self.dut), "targets": copy.deepcopy(self.targets),
+            "dut": dict(self.dut),
+            "endpoints": _redact_endpoints(self.endpoints, redact=redact),
+            "role_bindings": dict(self.role_bindings),
+            "targets": copy.deepcopy(self.targets),
             "firmware": copy.deepcopy(self.firmware), "sim": copy.deepcopy(self.sim),
             "ftp": copy.deepcopy(self.ftp), "case_options": copy.deepcopy(self.case_options),
             "run_policy": copy.deepcopy(self.run_policy),
@@ -76,6 +82,109 @@ class Environment:
         if redact:
             d["ftp"].pop("passwd", None)
         return d
+
+
+ENDPOINT_PROTOCOLS = ("telnet", "ssh")
+
+
+def _redact_endpoints(endpoints: list[dict[str, Any]], *, redact: bool) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for ep in endpoints or []:
+        if not isinstance(ep, dict):
+            continue
+        item = copy.deepcopy(ep)
+        auth = item.get("auth")
+        if isinstance(auth, dict):
+            if redact:
+                has_pw = bool(auth.pop("password", ""))
+                has_pass = bool(auth.pop("passphrase", ""))
+                if has_pw or has_pass:
+                    auth["has_password"] = True
+            else:
+                auth = dict(auth)
+        out.append(item)
+    return out
+
+
+def _normalize_endpoint(ep: dict[str, Any], index: int = 0) -> dict[str, Any]:
+    if not isinstance(ep, dict):
+        raise ValueError("endpoint must be an object")
+    role = str(ep.get("role") or ep.get("name") or f"target{index}").strip()
+    ep_id = str(ep.get("id") or role).strip()
+    protocol = str(ep.get("protocol") or "telnet").strip().lower()
+    if protocol not in ENDPOINT_PROTOCOLS:
+        raise ValueError(f"unsupported protocol: {protocol}")
+    host = str(ep.get("host") or (ep.get("conn") or {}).get("host") or "")
+    port = ep.get("port")
+    if port is None:
+        port = (ep.get("conn") or {}).get("port", 22 if protocol == "ssh" else 2323)
+    try:
+        port = int(port)
+    except (TypeError, ValueError):
+        raise ValueError(f"invalid port for endpoint {ep_id}")
+    prompt = ep.get("prompt") if ep.get("prompt") is not None else ep.get("idle_resp", "")
+    timeout = ep.get("timeout") if isinstance(ep.get("timeout"), dict) else {}
+    read_timeout = ep.get("read_timeout", timeout.get("read", 0.3 if protocol == "telnet" else 1.0))
+    hang_timeout = ep.get("hang_timeout", timeout.get("hang", 30))
+    conn = ep.get("conn") if isinstance(ep.get("conn"), dict) else {}
+    auth = ep.get("auth") if isinstance(ep.get("auth"), dict) else {}
+    out = {
+        "id": ep_id,
+        "role": role,
+        "label": str(ep.get("label") or ep.get("description") or role),
+        "protocol": protocol,
+        "host": host,
+        "port": port,
+        "prompt": str(prompt or ""),
+        "auth": {
+            "username": str(auth.get("username") or auth.get("user") or ""),
+            "password": str(auth.get("password") or ""),
+        },
+        "send_chunk_size": int(ep.get("send_chunk_size", conn.get("send_chunk_size", 64 if protocol == "telnet" else 4096))),
+        "send_chunk_delay": float(ep.get("send_chunk_delay", conn.get("send_chunk_delay", 0.0))),
+        "post_send_delay": float(ep.get("post_send_delay", conn.get("post_send_delay", 0.05))),
+        "read_timeout": float(read_timeout),
+        "hang_timeout": int(hang_timeout),
+        "connect_minwait": float(conn.get("connect_minwait", ep.get("connect_minwait", 0.1))),
+        "enabled": bool(ep.get("enabled", True)),
+        "tags": _str_list(ep.get("tags")),
+    }
+    if auth.get("key_file"):
+        out["auth"]["key_file"] = str(auth["key_file"])
+    if auth.get("passphrase"):
+        out["auth"]["passphrase"] = str(auth["passphrase"])
+    return out
+
+
+def _migrate_legacy_targets(env: "Environment") -> None:
+    """Convert old targets{name: {conn, idle_resp}} into endpoints + role_bindings."""
+    if env.endpoints:
+        return
+    if not isinstance(env.targets, dict) or not env.targets:
+        return
+    endpoints: list[dict[str, Any]] = []
+    bindings: dict[str, str] = dict(env.role_bindings or {})
+    for idx, (name, tc) in enumerate(env.targets.items()):
+        if not isinstance(tc, dict):
+            continue
+        conn = tc.get("conn") if isinstance(tc.get("conn"), dict) else {}
+        ep = _normalize_endpoint({
+            "id": name, "role": name, "label": name,
+            "protocol": tc.get("protocol", "telnet"),
+            "host": conn.get("host", ""), "port": conn.get("port", 2323),
+            "prompt": tc.get("idle_resp", ""),
+            "auth": tc.get("auth") or {},
+            "read_timeout": tc.get("read_timeout", 0.3),
+            "hang_timeout": tc.get("hang_timeout", 30),
+            "connect_minwait": conn.get("connect_minwait", 0.1),
+            "send_chunk_size": tc.get("send_chunk_size", 64),
+            "send_chunk_delay": tc.get("send_chunk_delay", 0.0),
+            "post_send_delay": tc.get("post_send_delay", 0.01),
+        }, idx)
+        endpoints.append(ep)
+        bindings.setdefault(name, ep["id"])
+    env.endpoints = endpoints
+    env.role_bindings = bindings
 
 
 def _redact_llm(llm: dict[str, Any]) -> dict[str, Any]:
@@ -90,6 +199,29 @@ def _redact_llm(llm: dict[str, Any]) -> dict[str, Any]:
 def _now() -> str:
     import datetime
     return datetime.datetime.now().isoformat(timespec="seconds")
+
+
+
+
+def _endpoint_to_target(ep: dict[str, Any], role: str, target_cls: Any) -> Any:
+    protocol = (ep.get("protocol") or "telnet").lower()
+    conn: dict[str, Any] = {
+        "host": ep.get("host", "127.0.0.1"),
+        "port": int(ep.get("port") or (22 if protocol == "ssh" else 2323)),
+        "connect_minwait": float(ep.get("connect_minwait", 0.1 if protocol == "telnet" else 0.5)),
+    }
+    return target_cls(
+        name=role,
+        conn=conn,
+        idle_resp=str(ep.get("prompt") or ("# " if protocol == "ssh" else "Huawei LiteOS #")),
+        protocol=protocol,
+        auth=dict(ep.get("auth") or {}),
+        send_chunk_size=int(ep.get("send_chunk_size", 64 if protocol == "telnet" else 4096)),
+        send_chunk_delay=float(ep.get("send_chunk_delay", 0.0)),
+        post_send_delay=float(ep.get("post_send_delay", 0.05)),
+        read_timeout=float(ep.get("read_timeout", 0.3 if protocol == "telnet" else 1.0)),
+        hang_timeout=int(ep.get("hang_timeout", 30)),
+    )
 
 
 class EnvironmentStore:
@@ -140,6 +272,9 @@ class EnvironmentStore:
             "serial_no": str(env.dut.get("serial_no", "")),
             "hardware_rev": str(env.dut.get("hardware_rev", "")),
         }
+        env.endpoints = [_normalize_endpoint(ep, i) for i, ep in enumerate(env.endpoints or [])]
+        env.role_bindings = {str(k): str(v) for k, v in (env.role_bindings or {}).items()}
+        _migrate_legacy_targets(env)
         return env
 
     def _save_one(self, env: Environment) -> None:
@@ -208,6 +343,9 @@ class EnvironmentStore:
             tags=_str_list(data.get("tags")),
             status=str(data.get("status") or "unknown"),
             dut=_clean_dut(data.get("dut")),
+            endpoints=[_normalize_endpoint(ep, i) for i, ep in enumerate(data.get("endpoints") or [])],
+            role_bindings={str(k): str(v) for k, v in (data.get("role_bindings") or {}).items()
+                           if isinstance(data.get("role_bindings"), dict)},
             targets=_ensure_dict(data.get("targets"), "targets"),
             firmware=_ensure_dict(data.get("firmware"), "firmware"),
             sim=_ensure_dict(data.get("sim"), "sim"),
@@ -238,7 +376,23 @@ class EnvironmentStore:
             merged = dict(env.dut)
             merged.update(_clean_dut(data["dut"]))
             env.dut = merged
-        for key in ("targets", "firmware", "sim", "ftp", "case_options", "run_policy"):
+        if "endpoints" in data and isinstance(data["endpoints"], list):
+            old_by_id = {ep.get("id"): ep for ep in (env.endpoints or []) if isinstance(ep, dict)}
+            normalized: list[dict[str, Any]] = []
+            for idx, ep in enumerate(data["endpoints"]):
+                norm = _normalize_endpoint(ep, idx)
+                old_auth = (old_by_id.get(norm["id"]) or {}).get("auth") or {}
+                if not norm["auth"].get("password") and old_auth.get("password"):
+                    norm["auth"]["password"] = old_auth["password"]
+                if not norm["auth"].get("passphrase") and old_auth.get("passphrase"):
+                    norm["auth"]["passphrase"] = old_auth["passphrase"]
+                normalized.append(norm)
+            env.endpoints = normalized
+        if "role_bindings" in data and isinstance(data["role_bindings"], dict):
+            env.role_bindings = {str(k): str(v) for k, v in data["role_bindings"].items() if v}
+        if "targets" in data and isinstance(data["targets"], dict):
+            env.targets = copy.deepcopy(data["targets"])
+        for key in ("firmware", "sim", "ftp", "case_options", "run_policy"):
             if key in data:
                 value = _ensure_dict(data[key], key)
                 current = getattr(env, key)
@@ -294,7 +448,26 @@ class EnvironmentStore:
         cfg = copy.deepcopy(base)
         if env.dut.get("dut_id"):
             cfg.dut_id = str(env.dut["dut_id"])
-        if env.targets:
+        if env.endpoints:
+            _migrate_legacy_targets(env)
+            targets: dict[str, Any] = {}
+            by_id = {ep["id"]: ep for ep in env.endpoints if ep.get("enabled", True)}
+            bound_ids: set[str] = set()
+            for role, ep_id in (env.role_bindings or {}).items():
+                ep = by_id.get(ep_id)
+                if ep is None:
+                    continue
+                bound_ids.add(ep_id)
+                targets[role] = _endpoint_to_target(ep, role, TargetConfig)
+            for ep in env.endpoints:
+                if not ep.get("enabled", True) or ep["id"] in bound_ids:
+                    continue
+                role = ep.get("role") or ep["id"]
+                if role not in targets:
+                    targets[role] = _endpoint_to_target(ep, role, TargetConfig)
+            if targets:
+                cfg.targets = targets
+        elif env.targets:
             merged_targets: dict[str, Any] = {}
             for name, tc in cfg.targets.items():
                 existing = {

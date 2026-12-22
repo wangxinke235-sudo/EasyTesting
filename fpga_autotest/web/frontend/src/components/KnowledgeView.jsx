@@ -52,10 +52,12 @@ export default function KnowledgeView() {
   const [dirty, setDirty] = useState(false);
   const [expanded, setExpanded] = useState(() => new Set(["", "docs"]));
   const [selectedDir, setSelectedDir] = useState("");
+  const [scope, setScope] = useState("project");
 
-  async function loadFiles(selectPath) {
+  async function loadFiles(selectPath, nextScope) {
+    const sc = nextScope || scope;
     try {
-      const res = await api("/api/knowledge/files");
+      const res = await api(`/api/knowledge/files?scope=${encodeURIComponent(sc)}`);
       setFiles(res.files || []);
       setFolders(res.folders || []);
       const s = await api("/api/knowledge/summary");
@@ -65,6 +67,10 @@ export default function KnowledgeView() {
   }
 
   useEffect(() => { loadFiles(); }, []);
+  useEffect(() => {
+    setCurrent(null); setContent(""); setDirty(false); setSelectedDir(""); setExpanded(new Set(["", "docs"]));
+    loadFiles(null, scope);
+  }, [scope]);
 
   const tree = useMemo(() => buildTree(files, folders), [files, folders]);
 
@@ -78,7 +84,7 @@ export default function KnowledgeView() {
 
   async function openFile(path) {
     try {
-      const res = await api(`/api/knowledge/file?path=${encodeURIComponent(path)}`);
+      const res = await api(`/api/knowledge/file?path=${encodeURIComponent(path)}&scope=${encodeURIComponent(scope)}`);
       setCurrent(path);
       setContent(res.content || "");
       setDirty(false);
@@ -99,7 +105,7 @@ export default function KnowledgeView() {
     try {
       await api("/api/knowledge/file", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: current, content }),
+        body: JSON.stringify({ path: current, content, scope }),
       });
       setDirty(false);
       await loadFiles(current);
@@ -111,7 +117,7 @@ export default function KnowledgeView() {
     try {
       await api("/api/knowledge/delete", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: current }),
+        body: JSON.stringify({ path: current, scope }),
       });
       setCurrent(null); setContent(""); setDirty(false);
       await loadFiles();
@@ -125,7 +131,7 @@ export default function KnowledgeView() {
     try {
       await api("/api/knowledge/file", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: name.trim(), content: "" }),
+        body: JSON.stringify({ path: name.trim(), content: "", scope }),
       });
       await loadFiles(name.trim());
     } catch (e) { alert("创建失败：" + e.message); }
@@ -138,7 +144,7 @@ export default function KnowledgeView() {
     try {
       await api("/api/knowledge/folder", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: name.trim() }),
+        body: JSON.stringify({ path: name.trim(), scope }),
       });
       setExpanded(prev => new Set(prev).add(name.trim()));
       await loadFiles();
@@ -150,7 +156,7 @@ export default function KnowledgeView() {
     try {
       await api("/api/knowledge/folder/delete", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path }),
+        body: JSON.stringify({ path, scope }),
       });
       if (selectedDir === path) setSelectedDir("");
       await loadFiles();
@@ -168,7 +174,7 @@ export default function KnowledgeView() {
     fd.append("path", rel.trim());
     fd.append("file", file);
     try {
-      await api("/api/knowledge/upload", { method: "POST", body: fd });
+      await api(`/api/knowledge/upload?scope=${encodeURIComponent(scope)}`, { method: "POST", body: fd });
       await loadFiles(rel.trim());
     } catch (e) { alert("上传失败：" + e.message); }
   }
@@ -226,8 +232,17 @@ export default function KnowledgeView() {
   }
 
   return (
-    <div>
-      <div className="mb-3 flex flex-wrap items-center gap-2">
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="mb-3 flex flex-none flex-wrap items-center gap-2">
+        <div className="flex items-center gap-0.5 rounded-lg bg-gray-100 p-0.5">
+          {[["project", "项目知识库"], ["common", "通用知识库"]].map(([id, label]) => (
+            <button key={id} onClick={() => setScope(id)}
+              className={`rounded-md px-2.5 py-1 text-[12px] font-medium ${
+                scope === id ? "bg-white text-[var(--accent)] shadow-sm" : "text-gray-500"}`}>
+              {label}
+            </button>
+          ))}
+        </div>
         <Btn onClick={createFile}><Plus size={13} /> 新建文件</Btn>
         <Btn onClick={createFolder}><FolderPlus size={13} /> 新建文件夹</Btn>
         <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border)] bg-white px-2.5 py-1.5 text-[13px] font-medium text-gray-700 hover:bg-gray-50">
@@ -241,8 +256,8 @@ export default function KnowledgeView() {
           </span>
         )}
       </div>
-      <div className="grid grid-cols-[260px_1fr] gap-3">
-        <Panel className="max-h-[620px] overflow-y-auto p-1.5">
+      <div className="grid min-h-0 flex-1 grid-cols-[280px_1fr] gap-3">
+        <Panel className="flex min-h-0 flex-col overflow-hidden p-1.5">
           <div className="mb-1 flex items-center justify-between px-1.5 py-1">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-400">
               目录{selectedDir ? ` · 当前 ${selectedDir}` : ""}
@@ -255,15 +270,17 @@ export default function KnowledgeView() {
           {files.length === 0 && folders.length === 0 && (
             <div className="p-3 text-[13px] text-gray-400">知识库为空</div>
           )}
-          {renderDir(tree, 0)}
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            {renderDir(tree, 0)}
+          </div>
         </Panel>
-        <Panel className="flex flex-col overflow-hidden">
+        <Panel className="flex min-h-0 flex-col overflow-hidden">
           <div className="flex items-center gap-2 border-b border-[var(--border)] px-3 py-2">
             <span className="mono flex-1 truncate text-[12px] text-gray-500">{current || "未选择文件"}</span>
             {current && (
               <>
                 <a className="inline-flex items-center gap-1 text-[12px] text-[var(--accent)]"
-                   href={`/api/knowledge/download?path=${encodeURIComponent(current)}`} target="_blank" rel="noreferrer">
+                   href={`/api/knowledge/download?path=${encodeURIComponent(current)}&scope=${encodeURIComponent(scope)}`} target="_blank" rel="noreferrer">
                   <Download size={12} /> 下载
                 </a>
                 <Btn onClick={save} disabled={!dirty}><Save size={12} /> 保存</Btn>
@@ -275,7 +292,7 @@ export default function KnowledgeView() {
             value={content}
             onChange={(e) => { setContent(e.target.value); setDirty(true); }}
             placeholder="选择左侧文件预览内容，或点击“新建文件”"
-            className="mono min-h-[460px] w-full flex-1 resize-y bg-white p-3 text-[12px] outline-none"
+            className="mono min-h-0 w-full flex-1 resize-none bg-white p-3 text-[12px] outline-none"
           />
         </Panel>
       </div>

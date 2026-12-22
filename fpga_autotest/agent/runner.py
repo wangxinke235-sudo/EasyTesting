@@ -210,7 +210,7 @@ def make_agent_runner(config: PlatformConfig, *, store: AgentStore,
     kb = None
     if knowledge_dir:
         try:
-            kb = KnowledgeBase.load(knowledge_dir)
+            kb = KnowledgeBase.load_layered(knowledge_dir)
         except FileNotFoundError:
             kb = None
     llm_cfg = LlmConfig.from_dict(config.llm)

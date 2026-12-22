@@ -86,3 +86,43 @@ workspace/projects/<project>/
   `POST /api/environments/<id>/{activate,duplicate,delete,check}`。
   连通性检测：模拟器环境直接通过；硬件环境对每个 target 做 TCP 探测并更新状态
   （`online/offline`）。API 永不回显 `llm.api_key`、`ftp.passwd`。
+
+
+## 知识库分层：通用知识库 + 项目知识库
+
+知识库由两层组成，检索/诊断时合并加载，项目层同名条目覆盖通用层：
+
+```
+knowledge_common/                 # 通用知识库（仓库内置，跨项目复用）
+  project.yaml / address_map.yaml / registers.yaml / testpoints.yaml
+  docs/**.md
+
+workspace/projects/<project>/knowledge/   # 项目知识库（未跟踪）
+  project.yaml / address_map.yaml / registers.yaml / testpoints.yaml
+  docs/**.md
+```
+
+- 代码入口：`KnowledgeBase.load_layered(project_root, common_root)`；
+  `Project.knowledge()`、`agent run`、Web 工作台均默认按此分层加载。
+- 条目覆盖规则：`address_map` / `registers` 按 `name` 覆盖；`docs` 中通用文档以
+  `common/<相对路径>` 命名，同名项目文档覆盖通用文档。
+- Web 知识库页通过“通用知识库 / 项目知识库”切换查看与编辑；
+  文件管理 API 用 `scope=common|project` 区分（默认 project）。
+
+## 多端口环境与协议（telnet / ssh）
+
+环境端口列表 `endpoints` 表示同一环境下的多个连接口（例如 FPGA telnet: btb/cpu/ipu；
+ASIC ssh: bmc/cpu；ASIC telnet: btb/cpu/ipu）：
+
+- 每个端口：`id`（环境内唯一）、`role`（用例 target_name，如 `ipu/cpu/btb/bmc`）、
+  `protocol`（`telnet` 或 `ssh`）、`host`、`port`、`prompt`、
+  `auth`（SSH 的 `username/password`，支持 `key_file`/`passphrase`，可选 `pty`）、
+  `read_timeout`、`hang_timeout`、`enabled`、`tags`。
+- `role_bindings`：`角色 -> 端口 id`，决定用例 `ctx.target("ipu")` 实际连哪个端口；
+  未绑定的启用端口按 `role` 自动生效。
+- 旧格式 `targets{name: {conn, idle_resp}}` 在读取时自动迁移为 endpoint + binding。
+- SSH 使用 `asyncssh`（交互式 shell，默认不申请 PTY，避免本地回显噪声；
+  `auth.pty=true` 时申请 xterm）。telnet 仍使用 `telnetlib3`。
+- 运行记录 `meta.environment.endpoints` 保存端口快照（密码脱敏）。
+- 平台管理 UI 以表格管理端口，逐行选择协议/角色并编辑连接参数；
+  角色绑定区为每个角色选择使用的端口。

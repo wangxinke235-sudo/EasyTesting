@@ -6,4 +6,6 @@
 - **Naming**: the platform is generic; docs/UI/code text must not be limited to FPGA. Project-specific data (chips, register maps, cases) lives only under untracked `workspace/projects/<project>/`.
 - **Secrets**: never write API keys into tracked files, docs, logs, or run metadata.
 - **Platform management**: environments live under untracked `workspace/projects/<project>/environments/` (see `framework/environment.py`); `dut_id` is the stable logical reference, `board_id`/`serial_no`/`hardware_rev` are physical asset attributes.
-- **Knowledge UI**: hierarchical folder tree with expand/collapse and folder CRUD (`POST /api/knowledge/folder`, `/api/knowledge/folder/delete`).
+- **Knowledge UI**: layered universal (`knowledge_common/`, tracked) + project (`workspace/projects/<project>/knowledge/`, untracked) knowledge base, scope switch in UI, hierarchical folder tree with expand/collapse and folder CRUD (`POST /api/knowledge/folder`, `/api/knowledge/folder/delete`).
+- **Environment endpoints**: environments own multiple typed endpoints (`protocol: telnet|ssh`, asyncssh for SSH) plus `role_bindings` mapping case target names to endpoint ids.
+- **Ports**: always stop servers started for verification and verify with `lsof` before finishing.

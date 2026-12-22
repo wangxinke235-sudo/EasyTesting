@@ -84,6 +84,11 @@ class Project:
         return self.root / "knowledge"
 
     @property
+    def common_knowledge_dir(self) -> Path:
+        from .knowledge import COMMON_KNOWLEDGE_DIR
+        return COMMON_KNOWLEDGE_DIR
+
+    @property
     def forms_dir(self) -> Path:
         return self.root / "forms"
 
@@ -97,9 +102,9 @@ class Project:
         return p if p.is_file() else None
 
     def knowledge(self) -> KnowledgeBase | None:
-        if self.knowledge_dir.is_dir():
+        if self.knowledge_dir.is_dir() or self.common_knowledge_dir.is_dir():
             try:
-                return KnowledgeBase.load(self.knowledge_dir)
+                return KnowledgeBase.load_layered(self.knowledge_dir, self.common_knowledge_dir)
             except FileNotFoundError:
                 return None
         return None

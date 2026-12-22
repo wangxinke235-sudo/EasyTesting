@@ -35,7 +35,7 @@ from ..agent.runner import AgentRunner, make_agent_runner
 from ..agent.store import AgentStore, new_agent_run_id
 from ..cases import registry as case_registry
 from ..framework.config import PlatformConfig
-from ..framework.knowledge import KnowledgeBase, DEFAULT_KNOWLEDGE_DIR
+from ..framework.knowledge import KnowledgeBase, DEFAULT_KNOWLEDGE_DIR, COMMON_KNOWLEDGE_DIR
 from ..framework.runtime_env import prepare_sim
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -126,6 +126,7 @@ class AgentService:
                 self.knowledge_dir = kd if kd.is_dir() else DEFAULT_KNOWLEDGE_DIR
             except FileNotFoundError:
                 self.knowledge_dir = DEFAULT_KNOWLEDGE_DIR
+        self.common_knowledge_dir = Path(COMMON_KNOWLEDGE_DIR)
         self._runners: dict[str, AgentRunner] = {}
         self._threads: dict[str, threading.Thread] = {}
         self._lock = threading.Lock()
@@ -153,7 +154,7 @@ class AgentService:
                     "dut_id": cfg.dut_id,
                     "targets": sorted(cfg.targets.keys()),
                     "target_hosts": {
-                        n: f"{tc.conn.get('host', '')}:{tc.conn.get('port', '')}"
+                        n: f"{getattr(tc, 'protocol', 'telnet')}://{tc.conn.get('host', '')}:{tc.conn.get('port', '')}"
                         for n, tc in cfg.targets.items()
                     },
                     "sim_autostart": bool(cfg.sim.get("autostart")),
@@ -248,6 +249,7 @@ class AgentService:
             for name, tc in cfg.targets.items():
                 host = str(tc.conn.get("host", ""))
                 port = int(tc.conn.get("port", 0) or 0)
+                protocol = getattr(tc, "protocol", "telnet") or "telnet"
                 t0 = time.time()
                 ok = False
                 err = ""
@@ -258,6 +260,7 @@ class AgentService:
                     err = f"{type(exc).__name__}: {exc}"
                 all_ok = all_ok and ok
                 results[name] = {
+                    "role": name, "protocol": protocol,
                     "host": host, "port": port, "ok": ok,
                     "latency_ms": round((time.time() - t0) * 1000, 1),
                     "error": err,
@@ -272,21 +275,33 @@ class AgentService:
         results["status"] = "online" if results.get("ok") else "offline"
         return results
 
-    def knowledge_summary(self) -> dict[str, Any] | None:
+    def knowledge_root(self, scope: str | None = None) -> Path:
+        if (scope or "").strip().lower() == "common":
+            return self.common_knowledge_dir
+        return self.knowledge_dir
+
+    def _kb(self) -> KnowledgeBase | None:
         try:
-            return KnowledgeBase.load(self.knowledge_dir).summary()
+            return KnowledgeBase.load_layered(self.knowledge_dir, self.common_knowledge_dir)
         except FileNotFoundError:
             return None
 
+    def knowledge_summary(self) -> dict[str, Any] | None:
+        kb = self._kb()
+        if kb is None:
+            return None
+        summary = kb.summary()
+        return summary
+
     def knowledge_search(self, query: str) -> list[dict[str, Any]]:
-        try:
-            return KnowledgeBase.load(self.knowledge_dir).search(query, limit=20)
-        except FileNotFoundError:
+        kb = self._kb()
+        if kb is None:
             return []
+        return kb.search(query, limit=20)
 
     # ---- knowledge base file management ---------------------------------
-    def knowledge_files(self) -> list[dict[str, Any]]:
-        root = self.knowledge_dir
+    def knowledge_files(self, scope: str | None = None) -> list[dict[str, Any]]:
+        root = self.knowledge_root(scope)
         if not root.is_dir():
             return []
         out: list[dict[str, Any]] = []
@@ -302,8 +317,8 @@ class AgentService:
             })
         return out
 
-    def knowledge_folders(self) -> list[str]:
-        root = self.knowledge_dir
+    def knowledge_folders(self, scope: str | None = None) -> list[str]:
+        root = self.knowledge_root(scope)
         if not root.is_dir():
             return []
         out: list[str] = []
@@ -312,8 +327,8 @@ class AgentService:
                 out.append(p.relative_to(root).as_posix())
         return out
 
-    def knowledge_mkdir(self, rel: str) -> Path:
-        root = self.knowledge_dir.resolve()
+    def knowledge_mkdir(self, rel: str, scope: str | None = None) -> Path:
+        root = self.knowledge_root(scope).resolve()
         root.mkdir(parents=True, exist_ok=True)
         rel = rel.strip().strip("/")
         if not rel:
@@ -326,8 +341,8 @@ class AgentService:
         target.mkdir(parents=True, exist_ok=True)
         return target
 
-    def knowledge_rmdir(self, rel: str) -> bool:
-        root = self.knowledge_dir.resolve()
+    def knowledge_rmdir(self, rel: str, scope: str | None = None) -> bool:
+        root = self.knowledge_root(scope).resolve()
         rel = rel.strip().strip("/")
         if not rel:
             return False
@@ -344,8 +359,8 @@ class AgentService:
             raise ValueError("目录非空，请先删除其中的文件")
         return True
 
-    def knowledge_path(self, rel: str) -> Path | None:
-        root = self.knowledge_dir.resolve()
+    def knowledge_path(self, rel: str, scope: str | None = None) -> Path | None:
+        root = self.knowledge_root(scope).resolve()
         target = (root / rel).resolve()
         try:
             target.relative_to(root)
@@ -355,14 +370,14 @@ class AgentService:
             return None
         return target
 
-    def knowledge_read(self, rel: str) -> str | None:
-        p = self.knowledge_path(rel)
+    def knowledge_read(self, rel: str, scope: str | None = None) -> str | None:
+        p = self.knowledge_path(rel, scope)
         if p is None:
             return None
         return p.read_text(encoding="utf-8", errors="replace")
 
-    def knowledge_write(self, rel: str, content: str) -> Path:
-        root = self.knowledge_dir.resolve()
+    def knowledge_write(self, rel: str, content: str, scope: str | None = None) -> Path:
+        root = self.knowledge_root(scope).resolve()
         root.mkdir(parents=True, exist_ok=True)
         target = (root / rel).resolve()
         try:
@@ -373,8 +388,8 @@ class AgentService:
         target.write_text(content, encoding="utf-8")
         return target
 
-    def knowledge_upload(self, rel: str, data: bytes) -> Path:
-        root = self.knowledge_dir.resolve()
+    def knowledge_upload(self, rel: str, data: bytes, scope: str | None = None) -> Path:
+        root = self.knowledge_root(scope).resolve()
         root.mkdir(parents=True, exist_ok=True)
         target = (root / rel).resolve()
         try:
@@ -385,8 +400,8 @@ class AgentService:
         target.write_bytes(data)
         return target
 
-    def knowledge_delete(self, rel: str) -> bool:
-        p = self.knowledge_path(rel)
+    def knowledge_delete(self, rel: str, scope: str | None = None) -> bool:
+        p = self.knowledge_path(rel, scope)
         if p is None:
             return False
         p.unlink()
@@ -853,15 +868,18 @@ def _make_handler(service: AgentService):
                 self._send_json({"knowledge": service.knowledge_summary()})
                 return
             if path == "/api/knowledge/files":
-                self._send_json({"files": service.knowledge_files(),
-                                 "folders": service.knowledge_folders()})
+                scope = (qs.get("scope") or ["project"])[0]
+                self._send_json({"scope": scope,
+                                 "files": service.knowledge_files(scope),
+                                 "folders": service.knowledge_folders(scope)})
                 return
             if path == "/api/knowledge/file":
                 rel = (qs.get("path") or [""])[0]
+                scope = (qs.get("scope") or ["project"])[0]
                 if not rel:
                     self._send_json({"error": "missing path"}, 400)
                     return
-                content = service.knowledge_read(rel)
+                content = service.knowledge_read(rel, scope)
                 if content is None:
                     self._send_json({"error": "file not found"}, 404)
                     return
@@ -869,7 +887,8 @@ def _make_handler(service: AgentService):
                 return
             if path == "/api/knowledge/download":
                 rel = (qs.get("path") or [""])[0]
-                fp = service.knowledge_path(rel) if rel else None
+                scope = (qs.get("scope") or ["project"])[0]
+                fp = service.knowledge_path(rel, scope) if rel else None
                 if fp is None:
                     self._send_json({"error": "file not found"}, 404)
                     return
@@ -1001,11 +1020,12 @@ def _make_handler(service: AgentService):
             if path == "/api/knowledge/folder":
                 body = self._read_body()
                 rel = str(body.get("path", "")).strip()
+                scope = body.get("scope")
                 if not rel:
                     self._send_json({"error": "missing path"}, 400)
                     return
                 try:
-                    service.knowledge_mkdir(rel)
+                    service.knowledge_mkdir(rel, scope)
                 except ValueError as exc:
                     self._send_json({"error": str(exc)}, 400)
                     return
@@ -1014,8 +1034,9 @@ def _make_handler(service: AgentService):
             if path == "/api/knowledge/folder/delete":
                 body = self._read_body()
                 rel = str(body.get("path", "")).strip()
+                scope = body.get("scope")
                 try:
-                    ok = service.knowledge_rmdir(rel) if rel else False
+                    ok = service.knowledge_rmdir(rel, scope) if rel else False
                 except ValueError as exc:
                     self._send_json({"error": str(exc)}, 400)
                     return
@@ -1024,11 +1045,12 @@ def _make_handler(service: AgentService):
             if path == "/api/knowledge/file":
                 body = self._read_body()
                 rel = str(body.get("path", "")).strip()
+                scope = body.get("scope")
                 if not rel:
                     self._send_json({"error": "missing path"}, 400)
                     return
                 try:
-                    service.knowledge_write(rel, str(body.get("content", "")))
+                    service.knowledge_write(rel, str(body.get("content", "")), scope)
                 except ValueError as exc:
                     self._send_json({"error": str(exc)}, 400)
                     return
@@ -1053,8 +1075,9 @@ def _make_handler(service: AgentService):
                 if not rel:
                     self._send_json({"error": "missing path"}, 400)
                     return
+                scope = str(qs_get(self.path, "scope") or "") or None
                 try:
-                    service.knowledge_upload(rel, data)
+                    service.knowledge_upload(rel, data, scope)
                 except ValueError as exc:
                     self._send_json({"error": str(exc)}, 400)
                     return
@@ -1063,7 +1086,7 @@ def _make_handler(service: AgentService):
             if path == "/api/knowledge/delete":
                 body = self._read_body()
                 rel = str(body.get("path", "")).strip()
-                ok = service.knowledge_delete(rel) if rel else False
+                ok = service.knowledge_delete(rel, body.get("scope")) if rel else False
                 self._send_json({"deleted": ok}, 200 if ok else 404)
                 return
             if path == "/api/environments":

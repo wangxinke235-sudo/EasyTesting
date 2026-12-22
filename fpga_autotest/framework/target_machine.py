@@ -15,6 +15,7 @@ import re
 import time
 from typing import Any, Callable, Optional
 
+import asyncssh
 import telnetlib3
 
 from .config import TargetConfig
@@ -251,8 +252,114 @@ class TargetMachine:
         return logs
 
 
+class SshTargetMachine(TargetMachine):
+    """Interactive SSH shell target (asyncssh), prompt-framed like telnet."""
+
+    def __init__(self, target_cfg: TargetConfig, conn: asyncssh.SSHClientConnection,
+                 process: asyncssh.SSHClientProcess) -> None:
+        super().__init__(
+            target_cfg.name,
+            process.stdout,  # type: ignore[arg-type]
+            process.stdin,   # type: ignore[arg-type]
+            target_cfg.idle_resp,
+            target_cfg.log_prefix,
+            send_chunk_size=target_cfg.send_chunk_size,
+            send_chunk_delay=target_cfg.send_chunk_delay,
+            post_send_delay=target_cfg.post_send_delay,
+            read_timeout=target_cfg.read_timeout,
+            hang_timeout=target_cfg.hang_timeout,
+        )
+        self._ssh_conn = conn
+        self._ssh_process = process
+        self._ssh_pending = ""
+
+    async def _ssh_read(self, size: int = 1024) -> str:
+        return await asyncio.wait_for(self._reader.read(size), self._read_timeout)
+
+    async def _log_until_idle(self, expect_str: str = "", command: str = "", notsend_time: int = 0):
+        buf = self._ssh_pending
+        self._ssh_pending = ""
+        lines: list[str] = []
+        prompt = self._idle_resp.strip()
+        while True:
+            self.logger.flush()
+            try:
+                raw_resp = await asyncio.wait_for(self._reader.read(1024), self._read_timeout)
+            except asyncio.TimeoutError:
+                if notsend_time <= 0:
+                    try:
+                        self._writer.write(NEWLINE_SEQ)
+                        await self._writer.drain()
+                    except Exception:
+                        pass
+                else:
+                    notsend_time -= max(1, int(self._read_timeout))
+                continue
+            if not raw_resp:
+                break
+            if isinstance(raw_resp, bytes):
+                raw_resp = raw_resp.decode("utf-8", errors="replace")
+            buf += raw_resp
+            normalized = buf.replace("\r\r\n", "\n").replace("\r\n", "\n")
+            parts = normalized.split("\n")
+            tail = parts[-1]
+            complete = parts[:-1]
+            for line in complete[len(lines):]:
+                self.logger.log_line(line)
+            lines = complete
+            if self.err_check_hook is not None and lines:
+                err = self.err_check_hook(lines)
+                if err is not None:
+                    raise err
+            tail_stripped = tail.strip()
+            while tail_stripped.endswith(prompt):
+                tail_stripped = tail_stripped[:-len(prompt)].strip()
+            if tail_stripped == "" and tail.strip().endswith(prompt):
+                self._ssh_pending = ""
+                return lines
+            if expect_str and expect_str in buf and tail_stripped == "" and prompt in tail:
+                self._ssh_pending = ""
+                return lines
+            self._ssh_pending = tail
+            await asyncio.sleep(0.01)
+
+    async def disconnect(self) -> None:
+        self.logger.close()
+        try:
+            self._ssh_process.close()
+        except Exception:
+            pass
+        try:
+            self._ssh_conn.close()
+            await self._ssh_conn.wait_closed()
+        except Exception:
+            pass
+
+
 async def create_target(target_cfg: TargetConfig) -> TargetMachine:
     conn = dict(target_cfg.conn)
+    protocol = (target_cfg.protocol or "telnet").lower()
+    if protocol == "ssh":
+        auth = dict(target_cfg.auth or {})
+        host = conn.get("host", "127.0.0.1")
+        port = int(conn.get("port", 22) or 22)
+        username = auth.get("username") or auth.get("user") or "root"
+        kwargs: dict[str, Any] = {
+            "host": host, "port": port, "username": username,
+            "known_hosts": None,
+        }
+        if auth.get("password"):
+            kwargs["password"] = auth["password"]
+        if auth.get("key_file"):
+            kwargs["client_keys"] = [auth["key_file"]]
+        if auth.get("passphrase"):
+            kwargs["passphrase"] = auth["passphrase"]
+        ssh_conn = await asyncssh.connect(**kwargs)
+        # Device CLIs generally work better without a PTY (no local echo / backspace noise);
+        # request one only when explicitly configured (auth.pty=true).
+        term = "xterm" if auth.get("pty") else None
+        proc = await ssh_conn.create_process(term_type=term, encoding="utf-8")
+        return SshTargetMachine(target_cfg, ssh_conn, proc)
     r, w = await telnetlib3.open_connection(**conn)
     return TargetMachine(
         target_cfg.name,

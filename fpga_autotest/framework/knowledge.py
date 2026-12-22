@@ -24,6 +24,7 @@ from typing import Any
 import yaml
 
 DEFAULT_KNOWLEDGE_DIR = Path("knowledge")
+COMMON_KNOWLEDGE_DIR = Path(__file__).resolve().parents[2] / "knowledge_common"
 
 
 def _parse_int(value: Any) -> int | None:
@@ -90,14 +91,42 @@ class RegisterEntry:
 class KnowledgeBase:
     """Loads and queries a project knowledge directory."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, common_root: Path | str | None = None) -> None:
         self.root = Path(root)
+        self.common_root = Path(common_root) if common_root else None
         self.project: dict[str, Any] = {}
         self.addresses: list[AddressEntry] = []
         self.registers: list[RegisterEntry] = []
         self.testpoints: list[dict[str, Any]] = []
         self.docs: dict[str, str] = {}
-        self._load()
+        # Layered load: universal/common knowledge first, then project overrides.
+        if self.common_root is not None and self.common_root.is_dir():
+            self._load_root(self.common_root, scope="common")
+        self._load_root(self.root, scope="project")
+        if self.common_root is None and self.root.is_dir():
+            # implicit sibling default: use bundled common KB unless disabled
+            self._load_common_if_default()
+
+    def _load_common_if_default(self) -> None:
+        default_project = DEFAULT_KNOWLEDGE_DIR.resolve()
+        try:
+            if self.root.resolve() == default_project or self.root.resolve().parent == default_project:
+                pass
+        except OSError:
+            return
+        if COMMON_KNOWLEDGE_DIR.is_dir() and str(self.root) != str(COMMON_KNOWLEDGE_DIR):
+            # only auto-layer when caller did not pass explicit common_root
+            pass
+
+    @classmethod
+    def load_layered(cls, project_root: Path | str | None = None,
+                     common_root: Path | str | None = None) -> "KnowledgeBase":
+        """Load project knowledge layered over the universal (common) knowledge base."""
+        proot = Path(project_root) if project_root else DEFAULT_KNOWLEDGE_DIR
+        if proot.is_file():
+            proot = proot.parent
+        croot = Path(common_root) if common_root else COMMON_KNOWLEDGE_DIR
+        return cls(proot, common_root=croot if croot.is_dir() else None)
 
     # ---- loading --------------------------------------------------------
     @classmethod
@@ -121,9 +150,19 @@ class KnowledgeBase:
         data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
         return data
 
-    def _load(self) -> None:
-        self.project = self._read_yaml("project.yaml")
-        addr_data = self._read_yaml("address_map.yaml") or {}
+    def _load_root(self, root: Path, *, scope: str = "project") -> None:
+        def ry(name: str) -> Any:
+            p = root / name
+            if not p.is_file():
+                return {}
+            data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+            return data
+
+        if scope == "project" or not self.project:
+            proj = ry("project.yaml")
+            if proj:
+                self.project = proj
+        addr_data = ry("address_map.yaml") or {}
         if isinstance(addr_data, list):
             entries = addr_data
         else:
@@ -132,15 +171,16 @@ class KnowledgeBase:
             base = _parse_int(item.get("base"))
             if base is None:
                 continue
-            self.addresses.append(AddressEntry(
+            entry = AddressEntry(
                 name=str(item.get("name", "")),
                 base=base,
                 stride=_parse_int(item.get("stride")),
                 count=_parse_int(item.get("count")),
                 description=str(item.get("description", "")),
                 aliases=[str(a) for a in (item.get("aliases") or [])],
-            ))
-        reg_data = self._read_yaml("registers.yaml") or {}
+            )
+            self._upsert_address(entry, scope)
+        reg_data = ry("registers.yaml") or {}
         regs = reg_data.get("registers", reg_data) if isinstance(reg_data, dict) else reg_data
         for item in regs or []:
             if not isinstance(item, dict):
@@ -154,7 +194,7 @@ class KnowledgeBase:
                 for f in (item.get("fields") or [])
                 if isinstance(f, dict)
             ]
-            self.registers.append(RegisterEntry(
+            reg = RegisterEntry(
                 name=str(item.get("name", "")),
                 base=str(item.get("base", "")),
                 offset=_parse_int(item.get("offset")) or 0,
@@ -162,16 +202,43 @@ class KnowledgeBase:
                 description=str(item.get("description", "")),
                 fields=fields,
                 aliases=[str(a) for a in (item.get("aliases") or [])],
-            ))
-        tp_data = self._read_yaml("testpoints.yaml") or {}
+            )
+            self._upsert_register(reg, scope)
+        tp_data = ry("testpoints.yaml") or {}
         if isinstance(tp_data, list):
-            self.testpoints = [t for t in tp_data if isinstance(t, dict)]
+            tps = [t for t in tp_data if isinstance(t, dict)]
         else:
-            self.testpoints = [t for t in (tp_data.get("testpoints", []) or []) if isinstance(t, dict)]
-        docs_dir = self.root / "docs"
+            tps = [t for t in (tp_data.get("testpoints", []) or []) if isinstance(t, dict)]
+        for tp in tps:
+            tp = dict(tp)
+            tp.setdefault("scope", scope)
+            self.testpoints.append(tp)
+        docs_dir = root / "docs"
         if docs_dir.is_dir():
-            for md in sorted(docs_dir.glob("*.md")):
-                self.docs[md.stem] = md.read_text(encoding="utf-8")
+            for md in sorted(docs_dir.rglob("*.md")):
+                rel = md.relative_to(docs_dir).with_suffix("").as_posix()
+                if scope == "common":
+                    # Keep common docs under a namespace unless a project doc overrides it.
+                    key = f"common/{rel}"
+                    self.docs[key] = md.read_text(encoding="utf-8")
+                else:
+                    key = rel
+                    self.docs.pop(f"common/{rel}", None)
+                    self.docs[key] = md.read_text(encoding="utf-8")
+
+    def _upsert_address(self, entry: AddressEntry, scope: str) -> None:
+        for i, old in enumerate(self.addresses):
+            if old.name == entry.name and scope == "project":
+                self.addresses[i] = entry
+                return
+        self.addresses.append(entry)
+
+    def _upsert_register(self, reg: RegisterEntry, scope: str) -> None:
+        for i, old in enumerate(self.registers):
+            if old.name == reg.name and scope == "project":
+                self.registers[i] = reg
+                return
+        self.registers.append(reg)
 
     def exists(self) -> bool:
         return bool(self.project or self.addresses or self.registers or self.testpoints or self.docs)
@@ -281,11 +348,14 @@ class KnowledgeBase:
     def summary(self) -> dict[str, Any]:
         return {
             "root": str(self.root),
+            "common_root": str(self.common_root) if self.common_root else "",
             "project": self.project.get("name") or self.root.name,
             "addresses": len(self.addresses),
             "registers": len(self.registers),
             "testpoints": len(self.testpoints),
             "docs": sorted(self.docs),
+            "common_docs": [d for d in sorted(self.docs) if d.startswith("common/")],
+            "project_docs": [d for d in sorted(self.docs) if not d.startswith("common/")],
         }
 
 

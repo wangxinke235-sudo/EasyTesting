@@ -283,7 +283,7 @@ export default function App() {
       </aside>
 
       {/* Main canvas */}
-      <main className="min-h-0 overflow-y-auto bg-[#fbfafa] p-4">
+      <main className={`min-h-0 bg-[#fbfafa] p-4 ${view === "kb" ? "flex flex-col overflow-hidden" : "overflow-y-auto"}`}>
         {view === "platform" ? (
           <PlatformView onActiveChange={() => loadMeta()} />
         ) : view === "kb" ? <KnowledgeView /> : (

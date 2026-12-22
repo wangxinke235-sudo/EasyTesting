@@ -9,7 +9,12 @@ const EMPTY_FORM = {
   tags: "",
   status: "unknown",
   dut: { dut_id: "", board_id: "", serial_no: "", hardware_rev: "" },
-  targets: { ipu: { conn: { host: "127.0.0.1", port: 2323 }, idle_resp: "Huawei LiteOS #", read_timeout: 0.3, hang_timeout: 30 } },
+  endpoints: [{
+    id: "ipu", role: "ipu", label: "IPU 控制台", protocol: "telnet",
+    host: "127.0.0.1", port: 2323, prompt: "Huawei LiteOS #",
+    auth: { username: "", password: "" }, read_timeout: 0.3, hang_timeout: 30, enabled: true, tags: [],
+  }],
+  role_bindings: {},
   firmware: {},
   sim: { autostart: true, port: 0 },
   ftp: {},
@@ -24,7 +29,20 @@ function toForm(env) {
     tags: (env.tags || []).join(", "),
     status: env.status || "unknown",
     dut: { dut_id: "", board_id: "", serial_no: "", hardware_rev: "", ...(env.dut || {}) },
-    targets: env.targets && Object.keys(env.targets).length ? env.targets : EMPTY_FORM.targets,
+    endpoints: (env.endpoints && env.endpoints.length) ? env.endpoints.map(ep => ({
+      ...ep,
+      auth: { username: "", password: "", ...(ep.auth || {}) },
+      timeout: ep.timeout || {},
+    })) : (env.targets && Object.keys(env.targets).length
+      ? Object.entries(env.targets).map(([name, tc]) => ({
+          id: name, role: name, label: name, protocol: tc.protocol || "telnet",
+          host: tc.conn?.host || "127.0.0.1", port: tc.conn?.port || 2323,
+          prompt: tc.idle_resp || "", auth: { username: "", password: "" },
+          read_timeout: tc.read_timeout ?? 0.3, hang_timeout: tc.hang_timeout ?? 30,
+          enabled: true, tags: [],
+        }))
+      : JSON.parse(JSON.stringify(EMPTY_FORM.endpoints))),
+    role_bindings: env.role_bindings || {},
     firmware: env.firmware || {},
     sim: { autostart: true, port: 0, ...(env.sim || {}) },
     ftp: env.ftp || {},
@@ -84,7 +102,8 @@ export default function PlatformView({ onActiveChange }) {
       tags: form.tags,
       status: form.status,
       dut: form.dut,
-      targets: form.targets,
+      endpoints: form.endpoints,
+      role_bindings: form.role_bindings || {},
       firmware: form.firmware,
       sim: form.sim,
       ftp: form.ftp,
@@ -152,18 +171,34 @@ export default function PlatformView({ onActiveChange }) {
   }
 
   const setDut = (k, v) => setForm(f => ({ ...f, dut: { ...f.dut, [k]: v } }));
-  const setTargetConn = (k, v) => setForm(f => {
-    const targets = { ...f.targets };
-    const ipu = { ...(targets.ipu || {}), conn: { ...((targets.ipu || {}).conn || {}), [k]: v } };
-    targets.ipu = ipu;
-    return { ...f, targets };
+  const updateEndpoint = (idx, patch) => setForm(f => {
+    const endpoints = [...(f.endpoints || [])];
+    endpoints[idx] = { ...endpoints[idx], ...patch };
+    return { ...f, endpoints };
   });
+  const addEndpoint = () => setForm(f => {
+    const endpoints = [...(f.endpoints || [])];
+    const n = endpoints.length + 1;
+    endpoints.push({
+      id: `ep${n}`, role: "ipu", label: "", protocol: "telnet",
+      host: "127.0.0.1", port: 2323, prompt: "Huawei LiteOS #",
+      auth: { username: "", password: "" }, read_timeout: 0.3, hang_timeout: 30,
+      enabled: true, tags: [],
+    });
+    return { ...f, endpoints };
+  });
+  const removeEndpoint = (idx) => setForm(f => {
+    const endpoints = (f.endpoints || []).filter((_, i) => i !== idx);
+    return { ...f, endpoints };
+  });
+  const setBinding = (role, epId) => setForm(f => ({
+    ...f, role_bindings: { ...(f.role_bindings || {}), [role]: epId },
+  }));
   const setPolicy = (k, v) => setForm(f => ({ ...f, run_policy: { ...f.run_policy, [k]: v } }));
   const setSim = (k, v) => setForm(f => ({ ...f, sim: { ...f.sim, [k]: v } }));
   const setLlm = (k, v) => setForm(f => ({ ...f, llm: { ...f.llm, [k]: v } }));
 
   const active = useMemo(() => envs.find(e => e.id === activeId), [envs, activeId]);
-  const targetConn = form?.targets?.ipu?.conn || {};
 
   return (
     <div>
@@ -283,31 +318,95 @@ export default function PlatformView({ onActiveChange }) {
               </Panel>
 
               <Panel className="p-4">
-                <SectionTitle>设备连接目标</SectionTitle>
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                  <label className="block">
-                    <span className="mb-1 block text-[12px] text-gray-500">Host</span>
-                    <input value={targetConn.host || ""} onChange={e => setTargetConn("host", e.target.value)}
-                      className="mono w-full rounded-md border border-[var(--border)] px-2.5 py-1.5 text-[12px] outline-none focus:border-[var(--accent)]" />
-                  </label>
-                  <label className="block">
-                    <span className="mb-1 block text-[12px] text-gray-500">Port</span>
-                    <input type="number" value={targetConn.port ?? 2323}
-                      onChange={e => setTargetConn("port", Number(e.target.value))}
-                      className="mono w-full rounded-md border border-[var(--border)] px-2.5 py-1.5 text-[12px] outline-none focus:border-[var(--accent)]" />
-                  </label>
-                  <label className="block">
-                    <span className="mb-1 block text-[12px] text-gray-500">提示符 idle_resp</span>
-                    <input value={form.targets.ipu?.idle_resp || ""}
-                      onChange={e => setForm(f => ({ ...f, targets: { ...f.targets, ipu: { ...f.targets.ipu, idle_resp: e.target.value } } }))}
-                      className="mono w-full rounded-md border border-[var(--border)] px-2.5 py-1.5 text-[12px] outline-none focus:border-[var(--accent)]" />
-                  </label>
-                  <label className="block">
-                    <span className="mb-1 block text-[12px] text-gray-500">读超时 (s)</span>
-                    <input type="number" step="0.1" value={form.targets.ipu?.read_timeout ?? 0.3}
-                      onChange={e => setForm(f => ({ ...f, targets: { ...f.targets, ipu: { ...f.targets.ipu, read_timeout: Number(e.target.value) } } }))}
-                      className="mono w-full rounded-md border border-[var(--border)] px-2.5 py-1.5 text-[12px] outline-none focus:border-[var(--accent)]" />
-                  </label>
+                <div className="mb-2 flex items-center justify-between">
+                  <SectionTitle>连接端口（协议 / 角色）</SectionTitle>
+                  <Btn onClick={addEndpoint}><Plus size={12} /> 新增端口</Btn>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse text-[12px]">
+                    <thead>
+                      <tr className="bg-gray-50 text-left text-gray-500">
+                        {["启用", "ID", "角色", "协议", "Host", "Port", "提示符", "用户/密码", "读超时", "挂起", ""].map(h => (
+                          <th key={h} className="border-b border-[var(--border)] px-2 py-1.5 font-medium whitespace-nowrap">{h}</th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(form.endpoints || []).map((ep, idx) => (
+                        <tr key={idx} className="border-b border-[var(--border)] align-top">
+                          <td className="px-2 py-1.5">
+                            <input type="checkbox" checked={ep.enabled !== false}
+                              onChange={e => updateEndpoint(idx, { enabled: e.target.checked })} />
+                          </td>
+                          <td className="px-1 py-1">
+                            <input value={ep.id || ""} onChange={e => updateEndpoint(idx, { id: e.target.value })}
+                              className="mono w-20 rounded border border-[var(--border)] px-1.5 py-1 text-[11px] outline-none focus:border-[var(--accent)]" />
+                          </td>
+                          <td className="px-1 py-1">
+                            <select value={ep.role || "ipu"} onChange={e => updateEndpoint(idx, { role: e.target.value })}
+                              className="rounded border border-[var(--border)] px-1.5 py-1 text-[11px] outline-none">
+                              {["ipu", "cpu", "btb", "bmc", "pmu", "other"].map(r => <option key={r} value={r}>{r}</option>)}
+                            </select>
+                          </td>
+                          <td className="px-1 py-1">
+                            <select value={ep.protocol || "telnet"}
+                              onChange={e => {
+                                const protocol = e.target.value;
+                                updateEndpoint(idx, {
+                                  protocol,
+                                  port: protocol === "ssh" ? 22 : 2323,
+                                  prompt: protocol === "ssh" ? "# " : "Huawei LiteOS #",
+                                });
+                              }}
+                              className="rounded border border-[var(--border)] px-1.5 py-1 text-[11px] outline-none">
+                              <option value="telnet">telnet</option>
+                              <option value="ssh">ssh</option>
+                            </select>
+                          </td>
+                          <td className="px-1 py-1">
+                            <input value={ep.host || ""} onChange={e => updateEndpoint(idx, { host: e.target.value })}
+                              className="mono w-28 rounded border border-[var(--border)] px-1.5 py-1 text-[11px] outline-none focus:border-[var(--accent)]" />
+                          </td>
+                          <td className="px-1 py-1">
+                            <input type="number" value={ep.port ?? 2323}
+                              onChange={e => updateEndpoint(idx, { port: Number(e.target.value) })}
+                              className="mono w-16 rounded border border-[var(--border)] px-1.5 py-1 text-[11px] outline-none" />
+                          </td>
+                          <td className="px-1 py-1">
+                            <input value={ep.prompt || ""} onChange={e => updateEndpoint(idx, { prompt: e.target.value })}
+                              className="mono w-32 rounded border border-[var(--border)] px-1.5 py-1 text-[11px] outline-none" />
+                          </td>
+                          <td className="px-1 py-1">
+                            {ep.protocol === "ssh" ? (
+                              <div className="space-y-1">
+                                <input value={ep.auth?.username || ""} placeholder="user"
+                                  onChange={e => updateEndpoint(idx, { auth: { ...(ep.auth || {}), username: e.target.value } })}
+                                  className="mono w-24 rounded border border-[var(--border)] px-1.5 py-1 text-[11px] outline-none" />
+                                <input type="password" value={ep.auth?.password || ""}
+                                  placeholder={ep.auth?.has_password ? "已保存" : "password"}
+                                  onChange={e => updateEndpoint(idx, { auth: { ...(ep.auth || {}), password: e.target.value } })}
+                                  className="mono w-24 rounded border border-[var(--border)] px-1.5 py-1 text-[11px] outline-none" />
+                              </div>
+                            ) : <span className="text-gray-300">-</span>}
+                          </td>
+                          <td className="px-1 py-1">
+                            <input type="number" step="0.1" value={ep.read_timeout ?? 0.3}
+                              onChange={e => updateEndpoint(idx, { read_timeout: Number(e.target.value) })}
+                              className="mono w-14 rounded border border-[var(--border)] px-1.5 py-1 text-[11px] outline-none" />
+                          </td>
+                          <td className="px-1 py-1">
+                            <input type="number" value={ep.hang_timeout ?? 30}
+                              onChange={e => updateEndpoint(idx, { hang_timeout: Number(e.target.value) })}
+                              className="mono w-14 rounded border border-[var(--border)] px-1.5 py-1 text-[11px] outline-none" />
+                          </td>
+                          <td className="px-1 py-1">
+                            <button onClick={() => removeEndpoint(idx)} title="删除端口"
+                              className="rounded p-1 text-gray-400 hover:text-red-600"><X size={12} /></button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
                 <div className="mt-3 flex flex-wrap items-center gap-4 text-[13px]">
                   <label className="flex items-center gap-2">
@@ -322,6 +421,26 @@ export default function PlatformView({ onActiveChange }) {
                       className="mono w-24 rounded-md border border-[var(--border)] px-2 py-1 text-[12px] outline-none" />
                     <span className="text-[11px] text-gray-400">0 = 随机端口</span>
                   </label>
+                </div>
+                <div className="mt-3 rounded-md border border-dashed border-[var(--border)] p-2.5">
+                  <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-gray-400">
+                    角色绑定（用例 target_name → 端口 ID）
+                  </div>
+                  <div className="flex flex-wrap gap-3">
+                    {[...new Set((form.endpoints || []).filter(e => e.enabled !== false).map(e => e.role || "ipu"))].map(role => {
+                      const options = (form.endpoints || []).filter(e => e.role === role);
+                      const current = (form.role_bindings || {})[role] || options[0]?.id || "";
+                      return (
+                        <label key={role} className="flex items-center gap-1.5 text-[12px]">
+                          <span className="mono text-gray-600">{role}</span>
+                          <select value={current} onChange={e => setBinding(role, e.target.value)}
+                            className="mono rounded border border-[var(--border)] px-1.5 py-1 text-[11px] outline-none">
+                            {options.map(o => <option key={o.id} value={o.id}>{o.id}{o.label ? ` · ${o.label}` : ""}</option>)}
+                          </select>
+                        </label>
+                      );
+                    })}
+                  </div>
                 </div>
               </Panel>
 
