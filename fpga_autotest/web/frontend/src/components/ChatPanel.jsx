@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Bot, Send, Settings, Trash2, Wrench, Check, ChevronDown } from "lucide-react";
+import { Bot, Send, Settings, Trash2, Wrench, Check, Plus, MessageSquare, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { api, CLIENT_ID } from "../api";
 import { Badge, Btn, Spinner } from "../ui";
 
@@ -45,16 +45,70 @@ function ThinkBox({ stream }) {
 }
 
 export default function ChatPanel({ llmStatus, onRunStarted, onOpenSettings }) {
+  const [conversations, setConversations] = useState([]);
+  const [currentId, setCurrentId] = useState(null);
+  const [showHistory, setShowHistory] = useState(false);
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [stream, setStream] = useState(null);
-  const [showThinking, setShowThinking] = useState(true);
   const listRef = useRef(null);
   const inputRef = useRef(null);
 
+  async function loadConversations(selectId) {
+    try {
+      const res = await api("/api/chat/conversations");
+      setConversations(res.conversations || []);
+      const id = selectId ?? res.current_id;
+      if (id != null) await openConversation(id, false);
+    } catch {}
+  }
+
+  async function openConversation(id, togglePanel = true) {
+    try {
+      const res = await api(`/api/chat?conversation_id=${encodeURIComponent(id)}`);
+      setCurrentId(id);
+      setMessages(res.messages || []);
+      if (togglePanel) setShowHistory(false);
+    } catch {}
+  }
+
+  async function newConversation() {
+    if (busy) return;
+    try {
+      const res = await api("/api/chat/conversations", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const conv = res.conversation;
+      setConversations(prev => [conv, ...prev]);
+      setCurrentId(conv.id);
+      setMessages([]);
+      setShowHistory(false);
+      inputRef.current && inputRef.current.focus();
+    } catch (e) { alert("新建对话失败：" + e.message); }
+  }
+
+  async function deleteConversation(ev, id) {
+    ev.stopPropagation();
+    if (busy) return;
+    if (!confirm("确定删除该历史对话？")) return;
+    try {
+      const res = await api("/api/chat/conversations/delete", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id }),
+      });
+      const res2 = await api("/api/chat/conversations");
+      setConversations(res2.conversations || []);
+      const nextId = res2.current_id;
+      setCurrentId(nextId);
+      const data = await api(`/api/chat?conversation_id=${encodeURIComponent(nextId)}`);
+      setMessages(data.messages || []);
+    } catch (e) { alert("删除失败：" + e.message); }
+  }
+
   useEffect(() => {
-    api("/api/chat").then(d => setMessages(d.messages || [])).catch(() => {});
+    loadConversations();
   }, []);
 
   useEffect(() => {
@@ -68,13 +122,25 @@ export default function ChatPanel({ llmStatus, onRunStarted, onOpenSettings }) {
     setBusy(true);
     setInput("");
     const optimistic = { role: "user", content: msg, ts: new Date().toISOString() };
+    if (msg.trim().toLowerCase() === "/new") {
+      try {
+        const res = await api("/api/chat", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message: "/new", conversation_id: currentId }),
+        });
+        await loadConversations(res.conversation_id);
+        setInput("");
+      } catch (e) { alert("新建对话失败：" + e.message); }
+      setBusy(false);
+      return;
+    }
     setMessages(prev => [...prev, optimistic]);
     setStream({ phase: "waiting", thinking: "", answer: "", tools: [] });
     try {
       const resp = await fetch("/api/chat/stream", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Client-Id": CLIENT_ID },
-        body: JSON.stringify({ message: msg }),
+        body: JSON.stringify({ message: msg, conversation_id: currentId }),
       });
       if (!resp.ok || !resp.body) throw new Error("HTTP " + resp.status);
       const reader = resp.body.getReader();
@@ -130,7 +196,12 @@ export default function ChatPanel({ llmStatus, onRunStarted, onOpenSettings }) {
           });
         }
         if (finalResult.reply) setMessages(prev => [...prev, finalResult.reply]);
+        if (finalResult.conversation_id && finalResult.conversation_id !== currentId) {
+          setCurrentId(finalResult.conversation_id);
+        }
         if (finalResult.run_id) onRunStarted && onRunStarted(finalResult.run_id);
+        // refresh conversation list titles / ordering
+        api("/api/chat/conversations").then(r => setConversations(r.conversations || [])).catch(() => {});
       }
     } catch (e) {
       setMessages(prev => [...prev, { role: "assistant", content: "请求失败：" + e.message, ts: new Date().toISOString() }]);
@@ -142,8 +213,12 @@ export default function ChatPanel({ llmStatus, onRunStarted, onOpenSettings }) {
 
   async function clearChat() {
     try {
-      await api("/api/chat/clear", { method: "POST" });
+      await api("/api/chat/clear", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ conversation_id: currentId }),
+      });
       setMessages([]);
+      api("/api/chat/conversations").then(r => setConversations(r.conversations || [])).catch(() => {});
     } catch {}
   }
 
@@ -157,15 +232,49 @@ export default function ChatPanel({ llmStatus, onRunStarted, onOpenSettings }) {
           ? <Badge tone="pass" dot>{llmStatus.scope === "client" ? "AI 已启用 · 本页" : "AI 已启用"}</Badge>
           : <Badge tone="warn">AI 未配置</Badge>}
         <div className="flex-1" />
+        <Btn variant="ghost" onClick={newConversation} title="新开对话（也可发送 /new）" className="px-1.5"><Plus size={14} /></Btn>
+        <Btn variant="ghost" onClick={() => setShowHistory(v => !v)} title="历史对话" className="px-1.5"><MessageSquare size={14} /></Btn>
         <Btn variant="ghost" onClick={onOpenSettings} title="AI 设置" className="px-1.5"><Settings size={14} /></Btn>
-        <Btn variant="ghost" onClick={clearChat} title="清空对话" className="px-1.5"><Trash2 size={14} /></Btn>
+        <Btn variant="ghost" onClick={clearChat} title="清空当前对话" className="px-1.5"><Trash2 size={14} /></Btn>
       </div>
+
+      {showHistory && (
+        <div className="border-b border-[var(--border)] bg-[var(--surface-2)] px-2 py-2">
+          <div className="mb-1.5 flex items-center justify-between px-1">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-400">历史对话</span>
+            <button onClick={newConversation} className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-[var(--accent)] hover:bg-red-50">
+              <Plus size={11} /> 新开对话
+            </button>
+          </div>
+          <div className="max-h-52 space-y-1 overflow-y-auto">
+            {conversations.length === 0 && <div className="px-1 py-2 text-[12px] text-gray-400">暂无历史对话</div>}
+            {conversations.map(conv => (
+              <div key={conv.id}
+                onClick={() => openConversation(conv.id)}
+                className={`group flex cursor-pointer items-start gap-2 rounded-md border px-2 py-1.5 ${
+                  conv.id === currentId ? "border-[var(--accent)] bg-white" : "border-transparent hover:bg-white"}`}>
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-[12px] font-medium">{conv.title || "新对话"}</div>
+                  <div className="truncate text-[11px] text-gray-400">
+                    {conv.message_count || 0} 条 · {String(conv.updated_at || "").replace("T", " ").slice(5, 16)}
+                  </div>
+                  {conv.preview && <div className="mt-0.5 truncate text-[11px] text-gray-500">{conv.preview}</div>}
+                </div>
+                <button onClick={(e) => deleteConversation(e, conv.id)}
+                  className="invisible rounded p-0.5 text-gray-400 hover:text-red-600 group-hover:visible" title="删除对话">
+                  <Trash2 size={12} />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div ref={listRef} className="flex flex-1 flex-col gap-2 overflow-y-auto px-3 py-3">
         {messages.length === 0 && !stream && (
           <div className="text-[13px] leading-6 text-gray-400">
             下发指令：运行用例、定位失败、查看状态或检索知识库。<br />
-            例如：“运行全部用例”、“定位 CASE_ID”、“查知识库 DVM”
+            例如：“运行全部用例”、“定位 CASE_ID”、“查知识库 DVM”；发送 /new 可开启新对话
           </div>
         )}
         {messages.map((m, i) => {
@@ -209,7 +318,7 @@ export default function ChatPanel({ llmStatus, onRunStarted, onOpenSettings }) {
             if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(input); }
           }}
           rows={2}
-          placeholder="例如：运行全部用例 / 定位 CASE_ID / 查知识库 DVM"
+          placeholder="例如：运行全部用例 / 定位 CASE_ID / /new 新对话"
           className="min-h-[42px] max-h-[120px] flex-1 resize-none rounded-md border border-[var(--border)] px-2.5 py-2 text-[13px] outline-none focus:border-[var(--accent)]"
         />
         <Btn type="submit" variant="primary" disabled={busy || !input.trim()} className="self-end">

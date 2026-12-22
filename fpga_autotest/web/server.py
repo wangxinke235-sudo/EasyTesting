@@ -341,16 +341,21 @@ class AgentService:
         }
 
     def handle_chat_stream(self, message: str, emit: Any, *, use_ai: bool = True,
-                           client_id: str | None = None) -> dict[str, Any]:
+                           client_id: str | None = None,
+                           conversation_id: int | None = None) -> dict[str, Any]:
         """Like handle_chat but streams model reasoning/tool events via `emit`."""
         from ..agent.chat_agent import ChatToolbox, run_chat_agent
         from ..agent.llm import LlmClient, LlmConfig, LlmError
         _, by_name, tags = self._case_index()
         llm_cfg = LlmConfig.from_dict(self.effective_llm_config(client_id))
         llm = LlmClient(llm_cfg) if llm_cfg.usable else None
-        user_msg = self.store.add_chat("user", message)
+        user_msg = self.store.add_chat("user", message, conversation_id=conversation_id)
+        new_conv = self._new_conversation_reply(message, user_msg, conversation_id)
+        if new_conv is not None:
+            return new_conv
         if use_ai and llm is not None:
-            history = [m for m in self.store.chat_history(limit=24) if m["id"] != user_msg["id"]]
+            history = [m for m in self.store.chat_history(
+                limit=24, conversation_id=user_msg["conversation_id"]) if m["id"] != user_msg["id"]]
             try:
                 result = run_chat_agent(message, history, ChatToolbox(self), llm,
                                         on_event=emit)
@@ -362,31 +367,68 @@ class AgentService:
                 emit({"type": "error", "error": str(exc)})
                 return fallback
             topic = _chat_topic("ai", message=message, tool_calls=result.tool_calls)
-            self.store.set_chat_topic(user_msg["id"], topic)
-            user_msg["topic"] = topic
+            self._apply_topic(user_msg, topic)
             extra: dict[str, Any] = {
                 "intent": "ai",
                 "ai_used": True,
                 "tool_calls": result.tool_calls,
                 "topic": topic,
+                "conversation_id": user_msg["conversation_id"],
             }
             if result.run_id:
                 extra["run_id"] = result.run_id
-            reply_msg = self.store.add_chat("assistant", result.reply, result.run_id, topic=topic)
+            reply_msg = self.store.add_chat("assistant", result.reply, result.run_id, topic=topic,
+                                            conversation_id=user_msg["conversation_id"])
             return {"message": user_msg, "reply": reply_msg, **extra}
         return self._rule_chat(message, user_msg, by_name, tags, llm, client_id=client_id)
 
+    def _apply_topic(self, user_msg: dict[str, Any], topic: str) -> None:
+        """Persist the per-exchange topic and auto-name the conversation."""
+        self.store.set_chat_topic(user_msg["id"], topic)
+        user_msg["topic"] = topic
+        conv_id = user_msg.get("conversation_id")
+        if conv_id:
+            conv = self.store.get_conversation(int(conv_id))
+            if conv and (not conv.get("title") or conv.get("title") == "新对话"):
+                self.store.touch_conversation(int(conv_id), title=topic or "新对话")
+
+    def _new_conversation_reply(self, message: str,
+                                user_msg: dict[str, Any], conversation_id: int | None) -> dict[str, Any] | None:
+        """Handle /new commands: start a fresh conversation and return the reply."""
+        if message.strip().lower() not in ("/new", "新对话", "新开对话", "开启新对话", "新建对话"):
+            return None
+        conv = self.store.create_conversation("新对话")
+        user_msg["conversation_id"] = conv["id"]
+        # the command belongs to the new conversation
+        with self.store._lock, self.store._conn:  # noqa: SLF001 - same module store API
+            self.store._execute(
+                "UPDATE chat_messages SET conversation_id=? WHERE id=?",
+                (conv["id"], user_msg["id"]),
+            )
+        topic = "新对话"
+        self._apply_topic(user_msg, topic)
+        reply = f"已开启新对话（#{conv['id']}）。历史对话可在对话列表中选择。"
+        reply_msg = self.store.add_chat("assistant", reply, topic=topic,
+                                        conversation_id=conv["id"])
+        return {"message": user_msg, "reply": reply_msg, "intent": "new_conversation",
+                "topic": topic, "conversation_id": conv["id"]}
+
     def handle_chat(self, message: str, *, use_ai: bool = True,
-                    client_id: str | None = None) -> dict[str, Any]:
+                    client_id: str | None = None,
+                    conversation_id: int | None = None) -> dict[str, Any]:
         from ..agent.chat import classify_intent
         from ..agent.chat_agent import ChatToolbox, run_chat_agent
         from ..agent.llm import LlmClient, LlmConfig, LlmError
         all_cases, by_name, tags = self._case_index()
         llm_cfg = LlmConfig.from_dict(self.effective_llm_config(client_id))
         llm = LlmClient(llm_cfg) if llm_cfg.usable else None
-        user_msg = self.store.add_chat("user", message)
+        user_msg = self.store.add_chat("user", message, conversation_id=conversation_id)
+        new_conv = self._new_conversation_reply(message, user_msg, conversation_id)
+        if new_conv is not None:
+            return new_conv
         if use_ai and llm is not None:
-            history = [m for m in self.store.chat_history(limit=24) if m["id"] != user_msg["id"]]
+            history = [m for m in self.store.chat_history(
+                limit=24, conversation_id=user_msg["conversation_id"]) if m["id"] != user_msg["id"]]
             try:
                 result = run_chat_agent(message, history, ChatToolbox(self), llm)
             except LlmError as exc:
@@ -396,17 +438,18 @@ class AgentService:
                 fallback["ai_error"] = str(exc)
                 return fallback
             topic = _chat_topic("ai", message=message, tool_calls=result.tool_calls)
-            self.store.set_chat_topic(user_msg["id"], topic)
-            user_msg["topic"] = topic
+            self._apply_topic(user_msg, topic)
             extra: dict[str, Any] = {
                 "intent": "ai",
                 "ai_used": True,
                 "tool_calls": result.tool_calls,
                 "topic": topic,
+                "conversation_id": user_msg["conversation_id"],
             }
             if result.run_id:
                 extra["run_id"] = result.run_id
-            reply_msg = self.store.add_chat("assistant", result.reply, result.run_id, topic=topic)
+            reply_msg = self.store.add_chat("assistant", result.reply, result.run_id, topic=topic,
+                                            conversation_id=user_msg["conversation_id"])
             return {"message": user_msg, "reply": reply_msg, **extra}
         return self._rule_chat(message, user_msg, by_name, tags, llm, client_id=client_id)
 
@@ -500,10 +543,11 @@ class AgentService:
             str(extra.get("intent") or ""),
             cases=intent.cases, tag=intent.tag, query=intent.query, message=message,
         )
-        self.store.set_chat_topic(user_msg["id"], topic)
-        user_msg["topic"] = topic
-        reply_msg = self.store.add_chat("assistant", reply, extra.get("run_id"), topic=topic)
+        self._apply_topic(user_msg, topic)
+        reply_msg = self.store.add_chat("assistant", reply, extra.get("run_id"), topic=topic,
+                                        conversation_id=user_msg.get("conversation_id"))
         extra["topic"] = topic
+        extra["conversation_id"] = user_msg.get("conversation_id")
         return {"message": user_msg, "reply": reply_msg, **extra}
 
     def cancel_run(self, run_id: str) -> bool:
@@ -631,8 +675,17 @@ def _make_handler(service: AgentService):
             if path == "/api/settings/llm":
                 self._send_json({"llm": service.llm_status(self._client_id())})
                 return
+            if path == "/api/chat/conversations":
+                self._send_json({"conversations": service.store.list_conversations(),
+                                 "current_id": service.store.latest_conversation_id()})
+                return
             if path == "/api/chat":
-                self._send_json({"messages": service.store.chat_history()})
+                cid_raw = (qs.get("conversation_id") or [""])[0]
+                conv_id = int(cid_raw) if cid_raw.isdigit() else None
+                if conv_id is None:
+                    conv_id = service.store.latest_conversation_id()
+                self._send_json({"messages": service.store.chat_history(conversation_id=conv_id),
+                                 "conversation_id": conv_id})
                 return
             if path == "/api/knowledge/search":
                 q = (qs.get("q") or [""])[0]
@@ -783,9 +836,12 @@ def _make_handler(service: AgentService):
                         pass
 
                 try:
+                    conv_id = body.get("conversation_id")
+                    conv_id = int(conv_id) if str(conv_id or "").isdigit() else None
                     res = service.handle_chat_stream(
                         message, _emit, use_ai=body.get("use_ai", True),
                         client_id=self._client_id(),
+                        conversation_id=conv_id,
                     )
                     _emit({"type": "done", "result": res})
                 except Exception as exc:  # noqa: BLE001
@@ -797,12 +853,31 @@ def _make_handler(service: AgentService):
                 if not message:
                     self._send_json({"error": "missing message"}, 400)
                     return
+                conv_id = body.get("conversation_id")
+                conv_id = int(conv_id) if str(conv_id or "").isdigit() else None
                 res = service.handle_chat(message, use_ai=body.get("use_ai", True),
-                                          client_id=self._client_id())
+                                          client_id=self._client_id(),
+                                          conversation_id=conv_id)
                 self._send_json(res)
                 return
+            if path == "/api/chat/conversations":
+                body = self._read_body()
+                conv = service.store.create_conversation(str(body.get("title") or "新对话"))
+                self._send_json({"conversation": conv})
+                return
+            if path == "/api/chat/conversations/delete":
+                body = self._read_body()
+                cid = body.get("id")
+                ok = service.store.delete_conversation(int(cid)) if cid is not None else False
+                self._send_json({"deleted": ok,
+                                 "current_id": service.store.latest_conversation_id()},
+                                200 if ok else 404)
+                return
             if path == "/api/chat/clear":
-                service.store.clear_chat()
+                body = self._read_body()
+                cid = body.get("conversation_id")
+                cid = int(cid) if str(cid or "").isdigit() else None
+                service.store.clear_chat(cid)
                 self._send_json({"ok": True})
                 return
             self._send_json({"error": "not found"}, 404)

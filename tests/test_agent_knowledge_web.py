@@ -627,6 +627,47 @@ def test_llm_settings_scoped_per_client_and_no_secret_leak(web_server) -> None:
     assert "sk-secret-A" in meta_raw  # stored server-side only
 
 
+def test_chat_conversations_history_and_new_command(web_server) -> None:
+    base, service = web_server
+    s = requests.Session()
+    s.trust_env = False
+    # default conversation exists
+    convs = s.get(f"{base}/api/chat/conversations", timeout=5).json()
+    first_id = convs["current_id"]
+    assert any(c["id"] == first_id for c in convs["conversations"])
+
+    r1 = s.post(f"{base}/api/chat", json={"message": "查知识库 PMC", "use_ai": False}, timeout=5).json()
+    assert r1["conversation_id"] == first_id
+
+    # /new starts a fresh conversation automatically named by its first exchange
+    r2 = s.post(f"{base}/api/chat", json={"message": "/new", "use_ai": False}, timeout=5).json()
+    assert r2["intent"] == "new_conversation"
+    new_id = r2["conversation_id"]
+    assert new_id != first_id
+    r3 = s.post(f"{base}/api/chat",
+                json={"message": "上次运行状态", "use_ai": False, "conversation_id": new_id},
+                timeout=5).json()
+    assert r3["conversation_id"] == new_id
+
+    convs = s.get(f"{base}/api/chat/conversations", timeout=5).json()["conversations"]
+    by_id = {c["id"]: c for c in convs}
+    assert by_id[first_id]["title"] == "知识库检索：PMC"
+    assert by_id[first_id]["message_count"] == 2
+    assert by_id[new_id]["title"] == "运行状态查询"
+    assert by_id[new_id]["message_count"] == 4
+
+    # histories are isolated per conversation
+    h1 = s.get(f"{base}/api/chat", params={"conversation_id": first_id}, timeout=5).json()["messages"]
+    h2 = s.get(f"{base}/api/chat", params={"conversation_id": new_id}, timeout=5).json()["messages"]
+    assert all(m["conversation_id"] == first_id for m in h1)
+    assert any("运行状态查询" in (m.get("topic") or "") for m in h2)
+
+    # explicit create + delete
+    created = s.post(f"{base}/api/chat/conversations", json={}, timeout=5).json()["conversation"]
+    deleted = s.post(f"{base}/api/chat/conversations/delete", json={"id": created["id"]}, timeout=5)
+    assert deleted.json()["deleted"] is True
+
+
 def test_interrupted_runs_marked_on_startup(tmp_path: Path) -> None:
     store_path = tmp_path / "agent.db"
     store = AgentStore(store_path)

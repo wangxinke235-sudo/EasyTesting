@@ -88,13 +88,20 @@ class AgentStore:
                 data TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_agent_events_run ON agent_events(run_id, seq);
+            CREATE TABLE IF NOT EXISTS chat_conversations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS chat_messages (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 ts TEXT NOT NULL,
                 role TEXT NOT NULL,
                 content TEXT NOT NULL,
                 run_id TEXT,
-                topic TEXT DEFAULT ''
+                topic TEXT DEFAULT '',
+                conversation_id INTEGER
             );
             CREATE TABLE IF NOT EXISTS settings (
                 key TEXT PRIMARY KEY,
@@ -109,7 +116,10 @@ class AgentStore:
         chat_cols = {row[1] for row in self._execute("PRAGMA table_info(chat_messages)")}
         if "topic" not in chat_cols:
             self._execute("ALTER TABLE chat_messages ADD COLUMN topic TEXT DEFAULT ''")
+        if "conversation_id" not in chat_cols:
+            self._execute("ALTER TABLE chat_messages ADD COLUMN conversation_id INTEGER")
         self._conn.commit()
+        self._ensure_default_conversation()
 
     # ---- runs -----------------------------------------------------------
     def create_run(self, run_id: str, meta: dict[str, Any] | None = None) -> None:
@@ -199,34 +209,139 @@ class AgentStore:
         ).fetchone()
         return int(row["m"]) + 1
 
-    # ---- chat -----------------------------------------------------------
-    def add_chat(self, role: str, content: str, run_id: str | None = None,
-                 topic: str = "") -> dict[str, Any]:
-        ts = _now()
+    # ---- chat conversations --------------------------------------------
+    def _ensure_default_conversation(self) -> int:
+        row = self._execute(
+            "SELECT id FROM chat_conversations ORDER BY id LIMIT 1").fetchone()
+        if row is not None:
+            conv_id = int(row["id"])
+        else:
+            now = _now()
+            cur = self._execute(
+                "INSERT INTO chat_conversations(title, created_at, updated_at) VALUES (?, ?, ?)",
+                ("新对话", now, now),
+            )
+            conv_id = int(cur.lastrowid)
+            self._conn.commit()
+        # adopt legacy messages that have no conversation id
+        self._execute(
+            "UPDATE chat_messages SET conversation_id=? WHERE conversation_id IS NULL",
+            (conv_id,),
+        )
+        self._conn.commit()
+        return conv_id
+
+    def list_conversations(self) -> list[dict[str, Any]]:
+        rows = self._execute(
+            "SELECT c.id, c.title, c.created_at, c.updated_at, "
+            "(SELECT COUNT(*) FROM chat_messages m WHERE m.conversation_id=c.id) AS message_count "
+            "FROM chat_conversations c ORDER BY c.updated_at DESC, c.id DESC"
+        ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            last = self._execute(
+                "SELECT content FROM chat_messages WHERE conversation_id=? "
+                "ORDER BY id DESC LIMIT 1", (d["id"],)
+            ).fetchone()
+            d["preview"] = (last["content"][:80] if last else "")
+            out.append(d)
+        return out
+
+    def create_conversation(self, title: str = "") -> dict[str, Any]:
+        now = _now()
         with self._lock, self._conn:
             cur = self._execute(
-                "INSERT INTO chat_messages(ts, role, content, run_id, topic) VALUES (?, ?, ?, ?, ?)",
-                (ts, role, content, run_id, topic or ""),
+                "INSERT INTO chat_conversations(title, created_at, updated_at) VALUES (?, ?, ?)",
+                (title or "新对话", now, now),
+            )
+            conv_id = int(cur.lastrowid)
+        return {"id": conv_id, "title": title or "新对话",
+                "created_at": now, "updated_at": now, "message_count": 0, "preview": ""}
+
+    def get_conversation(self, conv_id: int) -> dict[str, Any] | None:
+        row = self._execute(
+            "SELECT id, title, created_at, updated_at FROM chat_conversations WHERE id=?",
+            (conv_id,),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def latest_conversation_id(self) -> int:
+        row = self._execute(
+            "SELECT id FROM chat_conversations ORDER BY updated_at DESC, id DESC LIMIT 1"
+        ).fetchone()
+        if row is None:
+            return self._ensure_default_conversation()
+        return int(row["id"])
+
+    def touch_conversation(self, conv_id: int, title: str | None = None) -> None:
+        now = _now()
+        with self._lock, self._conn:
+            if title is not None:
+                self._execute(
+                    "UPDATE chat_conversations SET title=?, updated_at=? WHERE id=?",
+                    (title, now, conv_id),
+                )
+            else:
+                self._execute(
+                    "UPDATE chat_conversations SET updated_at=? WHERE id=?",
+                    (now, conv_id),
+                )
+
+    def delete_conversation(self, conv_id: int) -> bool:
+        with self._lock, self._conn:
+            self._execute("DELETE FROM chat_messages WHERE conversation_id=?", (conv_id,))
+            cur = self._execute("DELETE FROM chat_conversations WHERE id=?", (conv_id,))
+            deleted = cur.rowcount > 0
+        if deleted:
+            self._ensure_default_conversation()
+        return deleted
+
+    # ---- chat messages -------------------------------------------------
+    def add_chat(self, role: str, content: str, run_id: str | None = None,
+                 topic: str = "", conversation_id: int | None = None) -> dict[str, Any]:
+        ts = _now()
+        if conversation_id is None:
+            conversation_id = self.latest_conversation_id()
+        with self._lock, self._conn:
+            cur = self._execute(
+                "INSERT INTO chat_messages(ts, role, content, run_id, topic, conversation_id) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (ts, role, content, run_id, topic or "", conversation_id),
             )
             msg_id = cur.lastrowid
+            self._execute("UPDATE chat_conversations SET updated_at=? WHERE id=?",
+                          (ts, conversation_id))
         return {"id": msg_id, "ts": ts, "role": role, "content": content,
-                "run_id": run_id, "topic": topic or ""}
+                "run_id": run_id, "topic": topic or "", "conversation_id": conversation_id}
 
-    def chat_history(self, limit: int = 200) -> list[dict[str, Any]]:
-        rows = self._execute(
-            "SELECT id, ts, role, content, run_id, COALESCE(topic, '') AS topic "
-            "FROM chat_messages ORDER BY id DESC LIMIT ?",
-            (limit,),
-        ).fetchall()
+    def chat_history(self, limit: int = 200, conversation_id: int | None = None) -> list[dict[str, Any]]:
+        if conversation_id is None:
+            rows = self._execute(
+                "SELECT id, ts, role, content, run_id, COALESCE(topic, '') AS topic, "
+                "conversation_id FROM chat_messages ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        else:
+            rows = self._execute(
+                "SELECT id, ts, role, content, run_id, COALESCE(topic, '') AS topic, "
+                "conversation_id FROM chat_messages WHERE conversation_id=? "
+                "ORDER BY id DESC LIMIT ?",
+                (conversation_id, limit),
+            ).fetchall()
         return [dict(r) for r in reversed(rows)]
 
     def set_chat_topic(self, msg_id: int, topic: str) -> None:
         with self._lock, self._conn:
             self._execute("UPDATE chat_messages SET topic=? WHERE id=?", (topic or "", msg_id))
 
-    def clear_chat(self) -> None:
+    def clear_chat(self, conversation_id: int | None = None) -> None:
         with self._lock, self._conn:
-            self._execute("DELETE FROM chat_messages")
+            if conversation_id is None:
+                self._execute("DELETE FROM chat_messages")
+            else:
+                self._execute("DELETE FROM chat_messages WHERE conversation_id=?",
+                              (conversation_id,))
 
     # ---- settings -------------------------------------------------------
     def mark_interrupted_runs(self, reason: str = "服务重启，运行中断") -> int:
