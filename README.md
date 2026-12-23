@@ -83,7 +83,7 @@ uv run swarmtest agent run --sim      # Agent 执行+定位（默认读取当前
 uv run swarmtest web --port 8080         # Web 工作台
 uv run swarmtest export --format xlsx                       # 导出用例表单 Excel（21 列，与上传表单同构）
 uv run swarmtest export --format xlsx --cases AMU_001 DPMP_004
-uv run swarmtest export --format python --out cases.py      # 导出可脱离平台的单文件 Python 用例脚本
+uv run swarmtest export --format python --out cases_standalone  # 导出按用例拆分的独立 Python 脚本目录（含共享 runtime/utils）
 uv run pytest -q                             # 框架回归
 ```
 

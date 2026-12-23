@@ -30,10 +30,10 @@ NEWLINE_SEQ = "\r\n"
 UART_NEWLINE_SEQ = "\r\r\n"
 
 _DATA_ROOT: Path | None = None
-_EXPORTED_CASES: dict[str, str] = {}
 _EXPORTED_DATA: dict[str, str] = {}
 _EXPORTED_COMPAT_SOURCE = ""
 _EXPORTED_BASE_SOURCE = ""
+_EXPORTED_CASE_SOURCE = ""
 
 
 class MachineTimeoutError(TimeoutError):
@@ -665,25 +665,6 @@ def _install_runtime_modules() -> None:
     _exec_source("swarmtest.cases.iautos_compat", _EXPORTED_COMPAT_SOURCE)
 
 
-def _load_exported_cases() -> dict[str, type]:
-    _install_runtime_modules()
-    loaded: dict[str, type] = {}
-    for index, (filename, source) in enumerate(_EXPORTED_CASES.items()):
-        mod_name = f"swarmtest.cases._exported_{index}_{Path(filename).stem}"
-        try:
-            mod = _exec_source(mod_name, source)
-        except Exception as exc:
-            print(f"ERROR loading embedded case file {filename}: {type(exc).__name__}: {exc}", file=sys.stderr)
-            continue
-        for value in vars(mod).values():
-            if (isinstance(value, type) and issubclass(value, TestCase)
-                    and value is not TestCase and value is not getattr(sys.modules["swarmtest.cases.base"], "ShellCase", None)
-                    and getattr(value, "name", "") not in ("", "unnamed")
-                    and value.__module__ == mod_name):
-                loaded[value.name] = value
-    return loaded
-
-
 async def _run_one(case_cls: type, config: PlatformConfig, run_dir: Path,
                    timeout_override: float = 0.0) -> dict[str, Any]:
     checks = CheckRecorder()
@@ -737,8 +718,29 @@ async def _run_one(case_cls: type, config: PlatformConfig, run_dir: Path,
     }
 
 
+def _load_exported_cases() -> dict[str, type]:
+    _install_runtime_modules()
+    loaded: dict[str, type] = {}
+    mod_name = "swarmtest.cases._exported_case"
+    try:
+        mod = _exec_source(mod_name, _EXPORTED_CASE_SOURCE)
+    except Exception as exc:
+        print(f"ERROR loading embedded case source: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return loaded
+    for value in vars(mod).values():
+        if (isinstance(value, type) and issubclass(value, TestCase)
+                and value is not TestCase and value is not getattr(sys.modules["swarmtest.cases.base"], "ShellCase", None)
+                and getattr(value, "name", "") not in ("", "unnamed")
+                and value.__module__ == mod_name):
+            loaded[value.name] = value
+    return loaded
+
+
+load_exported_cases = _load_exported_cases
+
+
 async def _run_cli(args: argparse.Namespace) -> int:
-    cases = _load_exported_cases()
+    cases = load_exported_cases()
     if args.list:
         for name in sorted(cases):
             cls = cases[name]
@@ -747,8 +749,8 @@ async def _run_cli(args: argparse.Namespace) -> int:
     if not cases:
         print("ERROR: no embedded cases could be loaded", file=sys.stderr)
         return 2
-    selected = list(cases) if not args.cases else list(dict.fromkeys(args.cases))
-    unknown = [name for name in selected if name not in cases]
+    wanted = args.cases or list(cases)
+    unknown = [name for name in wanted if name not in cases]
     if unknown:
         print(f"ERROR: unknown case(s): {', '.join(unknown)}; available: {', '.join(sorted(cases))}", file=sys.stderr)
         return 2
@@ -770,7 +772,7 @@ async def _run_cli(args: argparse.Namespace) -> int:
     run_root = Path(args.log_dir).resolve() / datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     run_root.mkdir(parents=True, exist_ok=True)
     results: list[dict[str, Any]] = []
-    for name in selected:
+    for name in wanted:
         print(f"\n===== {name} : {cases[name].title or ''} =====", flush=True)
         results.append(await _run_one(cases[name], config, run_root, args.timeout))
 

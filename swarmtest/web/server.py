@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import json
+import io
 import mimetypes
 import sys
 import threading
@@ -303,19 +304,24 @@ class AgentService:
         return body, filename
 
     def export_python_bytes(self, case_names: list[str] | None = None) -> tuple[bytes, str]:
-        """Build the standalone python bundle for (selected) cases; returns (bytes, filename)."""
+        """Build the standalone python scripts for (selected) cases; returns (zip bytes, filename)."""
         import tempfile
+        import zipfile
 
         from ..export import export_python, select_cases
         cases = select_cases(self.case_classes(), case_names)
         if not cases:
             raise ValueError("no cases to export")
         with tempfile.TemporaryDirectory() as td:
-            path = Path(td) / "cases_standalone.py"
-            export_python(cases, path, project=self._project())
-            body = path.read_bytes()
+            out_dir = Path(td) / "cases_standalone"
+            export_python(cases, out_dir, project=self._project())
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+                for p in sorted(out_dir.rglob("*.py")):
+                    zf.write(p, p.relative_to(out_dir))
+            body = buf.getvalue()
         stamp = time.strftime("%Y%m%d%H%M%S")
-        filename = f"cases_standalone_{stamp}.py" if not case_names else f"cases_{len(cases)}_{stamp}.py"
+        filename = f"cases_standalone_{stamp}.zip"
         return body, filename
 
     def project_settings(self) -> dict[str, Any]:
