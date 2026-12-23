@@ -46,6 +46,7 @@ class PlatformConfig:
     firmware: FirmwareConfig = field(default_factory=FirmwareConfig)
     sim: dict[str, Any] = field(default_factory=dict)
     case_options: dict[str, Any] = field(default_factory=dict)
+    run_policy: dict[str, Any] = field(default_factory=lambda: default_run_policy())
     llm: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
@@ -64,6 +65,7 @@ class PlatformConfig:
             firmware=fw,
             sim=raw.get("sim", {}),
             case_options=raw.get("case_options", {}),
+            run_policy=normalize_run_policy(raw.get("run_policy")),
             llm=raw.get("llm", {}),
         )
 
@@ -71,3 +73,29 @@ class PlatformConfig:
         if name not in self.targets:
             raise KeyError(f"target {name!r} not in config (have: {sorted(self.targets)})")
         return self.targets[name]
+
+
+def default_run_policy() -> dict[str, Any]:
+    return {"timeout_s": 0, "retries": 0, "auto_diagnose": True, "tags": []}
+
+
+def normalize_run_policy(value: Any) -> dict[str, Any]:
+    """Validate/normalize a run policy dict (project-level, stored in config.json)."""
+    out = default_run_policy()
+    if not isinstance(value, dict):
+        return out
+    try:
+        out["timeout_s"] = max(0, int(value.get("timeout_s", 0) or 0))
+    except (TypeError, ValueError):
+        pass
+    try:
+        out["retries"] = max(0, int(value.get("retries", 0) or 0))
+    except (TypeError, ValueError):
+        pass
+    out["auto_diagnose"] = bool(value.get("auto_diagnose", True))
+    tags = value.get("tags", [])
+    if isinstance(tags, str):
+        tags = [t.strip() for t in tags.replace("，", ",").split(",") if t.strip()]
+    if isinstance(tags, list):
+        out["tags"] = [str(t).strip() for t in tags if str(t).strip()]
+    return out

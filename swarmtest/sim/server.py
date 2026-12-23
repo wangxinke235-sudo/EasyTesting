@@ -889,7 +889,7 @@ async def _shell(reader, writer, sim: FirmwareSim) -> None:
 
 
 class SimServer:
-    """In-process telnet server; used by tests and `python -m fpga_autotest.sim`."""
+    """In-process telnet server; used by tests and `python -m swarmtest.sim`."""
 
     def __init__(self, host: str = "127.0.0.1", port: int = 0,
                  state: SimState | None = None,

@@ -15,10 +15,8 @@ const EMPTY_FORM = {
     auth: { username: "", password: "" }, read_timeout: 0.3, hang_timeout: 30, enabled: true, tags: [],
   }],
   role_bindings: {},
-  firmware: {},
   sim: { autostart: true, port: 0 },
   ftp: {},
-  run_policy: { timeout_s: 0, retries: 0, auto_diagnose: true, tags: [] },
   llm: { base_url: "", model: "", api_key: "", enabled: true },
 };
 
@@ -43,10 +41,8 @@ function toForm(env) {
         }))
       : JSON.parse(JSON.stringify(EMPTY_FORM.endpoints))),
     role_bindings: env.role_bindings || {},
-    firmware: env.firmware || {},
     sim: { autostart: true, port: 0, ...(env.sim || {}) },
     ftp: env.ftp || {},
-    run_policy: { timeout_s: 0, retries: 0, auto_diagnose: true, tags: [], ...(env.run_policy || {}) },
     llm: { base_url: "", model: "", api_key: "", enabled: true, ...(env.llm || {}) },
   };
 }
@@ -104,10 +100,8 @@ export default function PlatformView({ onActiveChange }) {
       dut: form.dut,
       endpoints: form.endpoints,
       role_bindings: form.role_bindings || {},
-      firmware: form.firmware,
       sim: form.sim,
       ftp: form.ftp,
-      run_policy: form.run_policy,
       llm: { ...form.llm, ...(form.llm.api_key ? {} : { api_key: "" }) },
     };
     try {
@@ -194,7 +188,6 @@ export default function PlatformView({ onActiveChange }) {
   const setBinding = (role, epId) => setForm(f => ({
     ...f, role_bindings: { ...(f.role_bindings || {}), [role]: epId },
   }));
-  const setPolicy = (k, v) => setForm(f => ({ ...f, run_policy: { ...f.run_policy, [k]: v } }));
   const setSim = (k, v) => setForm(f => ({ ...f, sim: { ...f.sim, [k]: v } }));
   const setLlm = (k, v) => setForm(f => ({ ...f, llm: { ...f.llm, [k]: v } }));
 
@@ -218,7 +211,7 @@ export default function PlatformView({ onActiveChange }) {
         <Panel className="max-h-[640px] overflow-y-auto p-2">
           {envs.length === 0 && (
             <div className="p-3 text-[13px] text-gray-400">
-              尚未配置测试环境。点击“新建环境”创建第一个设备环境（DUT、连接、固件与运行策略）。
+              尚未配置测试环境。点击“新建环境”创建第一个设备环境（DUT 与连接端口）；固件与运行策略在“项目”页统一配置。
             </div>
           )}
           <div className="space-y-1.5">
@@ -444,54 +437,6 @@ export default function PlatformView({ onActiveChange }) {
                 </div>
               </Panel>
 
-              <Panel className="p-4">
-                <SectionTitle>固件与运行策略</SectionTitle>
-                <div className="grid grid-cols-2 gap-3">
-                  <label className="block">
-                    <span className="mb-1 block text-[12px] text-gray-500">Defconfig</span>
-                    <input value={form.firmware?.defconfig || ""}
-                      onChange={e => setForm(f => ({ ...f, firmware: { ...f.firmware, defconfig: e.target.value } }))}
-                      className="mono w-full rounded-md border border-[var(--border)] px-2.5 py-1.5 text-[12px] outline-none focus:border-[var(--accent)]" />
-                  </label>
-                  <label className="block">
-                    <span className="mb-1 block text-[12px] text-gray-500">产物名 artifact_name</span>
-                    <input value={form.firmware?.artifact_name || ""}
-                      onChange={e => setForm(f => ({ ...f, firmware: { ...f.firmware, artifact_name: e.target.value } }))}
-                      className="mono w-full rounded-md border border-[var(--border)] px-2.5 py-1.5 text-[12px] outline-none focus:border-[var(--accent)]" />
-                  </label>
-                  <label className="block">
-                    <span className="mb-1 block text-[12px] text-gray-500">固件仓库 repo_dir</span>
-                    <input value={form.firmware?.repo_dir || ""}
-                      onChange={e => setForm(f => ({ ...f, firmware: { ...f.firmware, repo_dir: e.target.value } }))}
-                      className="mono w-full rounded-md border border-[var(--border)] px-2.5 py-1.5 text-[12px] outline-none focus:border-[var(--accent)]" />
-                  </label>
-                  <label className="block">
-                    <span className="mb-1 block text-[12px] text-gray-500">烧写/加载命令 load_command</span>
-                    <input value={form.firmware?.load_command || ""}
-                      onChange={e => setForm(f => ({ ...f, firmware: { ...f.firmware, load_command: e.target.value } }))}
-                      className="mono w-full rounded-md border border-[var(--border)] px-2.5 py-1.5 text-[12px] outline-none focus:border-[var(--accent)]" />
-                  </label>
-                </div>
-                <div className="mt-3 grid grid-cols-3 gap-3">
-                  <label className="block">
-                    <span className="mb-1 block text-[12px] text-gray-500">单用例/运行超时 (s, 0=默认)</span>
-                    <input type="number" value={form.run_policy.timeout_s ?? 0}
-                      onChange={e => setPolicy("timeout_s", Number(e.target.value))}
-                      className="mono w-full rounded-md border border-[var(--border)] px-2.5 py-1.5 text-[12px] outline-none" />
-                  </label>
-                  <label className="block">
-                    <span className="mb-1 block text-[12px] text-gray-500">重试次数</span>
-                    <input type="number" value={form.run_policy.retries ?? 0}
-                      onChange={e => setPolicy("retries", Number(e.target.value))}
-                      className="mono w-full rounded-md border border-[var(--border)] px-2.5 py-1.5 text-[12px] outline-none" />
-                  </label>
-                  <label className="flex items-end gap-2 pb-1.5 text-[13px]">
-                    <input type="checkbox" checked={form.run_policy.auto_diagnose !== false}
-                      onChange={e => setPolicy("auto_diagnose", e.target.checked)} />
-                    失败自动 AI 诊断
-                  </label>
-                </div>
-              </Panel>
 
               <Panel className="p-4">
                 <SectionTitle>环境 AI 配置（可选，覆盖项目默认）</SectionTitle>

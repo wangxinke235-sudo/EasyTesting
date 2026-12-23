@@ -140,7 +140,8 @@ class AgentRunner:
             {"case": name, "status": status, "checks": result.checks},
         )
         diagnosis_dict: dict[str, Any] | None = None
-        if status != "passed":
+        auto_diag = bool((self.config.run_policy or {}).get("auto_diagnose", True))
+        if status != "passed" and auto_diag:
             diagnosis_dict = await self._diagnose(cls, result, name)
 
         case_entry = {

@@ -132,6 +132,11 @@ class TestCase:
     product: str = "1650L_1920"
     tags: tuple[str, ...] = ()
     timeout: int = 600
+    # Case detail metadata (shown on the Web case detail page)
+    form_id: str = ""                         # case-form row id, e.g. DPM_001
+    preconditions: str = ""
+    steps: tuple[str, ...] = ()
+    success_criteria: tuple[str, ...] = ()
 
     def __init__(self, ctx: TestContext) -> None:
         self.ctx = ctx

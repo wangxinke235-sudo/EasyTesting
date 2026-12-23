@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Play, RefreshCw, Search, Square, CheckSquare, ListChecks, BookOpen, History, Server } from "lucide-react";
+import { Play, RefreshCw, Search, Square, CheckSquare, ListChecks, BookOpen, History, Server, Settings } from "lucide-react";
 import { api } from "./api";
 import { Badge, Btn, Panel, SectionTitle } from "./ui";
 import ChatPanel from "./components/ChatPanel";
@@ -7,6 +7,8 @@ import CaseDetail from "./components/CaseDetail";
 import KnowledgeView from "./components/KnowledgeView";
 import PlatformView from "./components/PlatformView";
 import CaseTree from "./components/CaseTree";
+import CaseDetailPage from "./components/CaseDetailPage";
+import ProjectView from "./components/ProjectView";
 import SettingsModal from "./components/SettingsModal";
 
 export default function App() {
@@ -27,6 +29,7 @@ export default function App() {
   const [environments, setEnvironments] = useState([]);
   const [activeEnvId, setActiveEnvId] = useState(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [caseDetailName, setCaseDetailName] = useState(null);
   const esRef = useRef(null);
   const kbTimer = useRef(null);
 
@@ -50,10 +53,12 @@ export default function App() {
     if (esRef.current) { esRef.current.close(); esRef.current = null; }
   }, []);
 
-  const openRun = useCallback(async (runId) => {
+  const openRun = useCallback(async (runId, focusCase = null) => {
     closeStream();
     setCurrentRunId(runId);
-    setSelectedCase(null);
+    setSelectedCase(focusCase || null);
+    setCaseDetailName(null);
+    setView("runs");
     const data = await api(`/api/agent/runs/${encodeURIComponent(runId)}`);
     setRunData(data);
     setEvents((data.events || []).slice().sort((a, b) => a.seq - b.seq));
@@ -166,7 +171,7 @@ export default function App() {
           <div className="flex h-6 w-6 items-center justify-center rounded-md bg-[var(--accent)] text-white">
             <ListChecks size={14} />
           </div>
-          <h1 className="text-[14px] font-semibold tracking-tight">自动化测试工作台</h1>
+          <h1 className="text-[14px] font-semibold tracking-tight">SwarmTest 工作台</h1>
         </div>
         {activeEnvId && environments.length > 0 && (
           <Badge tone="accent" dot title="当前测试环境">
@@ -194,6 +199,7 @@ export default function App() {
             ["runs", "运行", History],
             ["kb", "知识库", BookOpen],
             ["platform", "平台", Server],
+            ["project", "项目", Settings],
           ].map(([id, label, Icon]) => (
             <button key={id} onClick={() => setView(id)}
               className={`flex flex-1 items-center justify-center gap-1 rounded-md px-1.5 py-1 text-[12px] font-medium ${
@@ -239,6 +245,7 @@ export default function App() {
             setSelected={setSelectedCases}
             disabledRun={!!(runData && !runData.run.finished_at)}
             onRunSelected={(names) => startRun(names)}
+            onOpenCase={(name) => { setCaseDetailName(name); setView("runs"); }}
           />
         </div>
         <div className="mb-4 flex gap-1.5">
@@ -265,10 +272,19 @@ export default function App() {
       </aside>
 
       {/* Main canvas */}
-      <main className={`min-h-0 bg-[#fbfafa] p-4 ${view === "kb" ? "flex flex-col overflow-hidden" : "overflow-y-auto"}`}>
+      <main className={`min-h-0 bg-[#fbfafa] p-4 ${view === "kb" || (view === "runs" && caseDetailName) ? "flex flex-col overflow-hidden" : "overflow-y-auto"}`}>
         {view === "platform" ? (
           <PlatformView onActiveChange={() => loadMeta()} />
-        ) : view === "kb" ? <KnowledgeView /> : (
+        ) : view === "project" ? (
+          <ProjectView />
+        ) : view === "kb" ? <KnowledgeView /> : caseDetailName ? (
+          <CaseDetailPage
+            caseName={caseDetailName}
+            onBack={() => setCaseDetailName(null)}
+            onRunCase={async (name) => { await startRun([name]); }}
+            onOpenRun={(runId, focusCase) => openRun(runId, focusCase)}
+          />
+        ) : (
           <>
             {!run && (
               <Panel className="p-5 text-center text-[13px] text-gray-400">

@@ -10,11 +10,11 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from fpga_autotest.framework import engine as engine_mod  # noqa: E402
-from fpga_autotest.framework.case import TestCase  # noqa: E402
-from fpga_autotest.framework.config import FirmwareConfig, PlatformConfig  # noqa: E402
-from fpga_autotest.framework.firmware import FirmwareError, FirmwareImage, FirmwareWorkflow  # noqa: E402
-from fpga_autotest.framework.form import (  # noqa: E402
+from swarmtest.framework import engine as engine_mod  # noqa: E402
+from swarmtest.framework.case import TestCase  # noqa: E402
+from swarmtest.framework.config import FirmwareConfig, PlatformConfig  # noqa: E402
+from swarmtest.framework.firmware import FirmwareError, FirmwareImage, FirmwareWorkflow  # noqa: E402
+from swarmtest.framework.form import (  # noqa: E402
     build_scripted_cases,
     load_form,
     render_plan,

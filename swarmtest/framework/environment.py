@@ -52,13 +52,9 @@ class Environment:
     role_bindings: dict[str, str] = field(default_factory=dict)
     # Legacy single-target overlay, auto-migrated into endpoints on load
     targets: dict[str, Any] = field(default_factory=dict)
-    firmware: dict[str, Any] = field(default_factory=dict)
     sim: dict[str, Any] = field(default_factory=dict)
     ftp: dict[str, Any] = field(default_factory=dict)
     case_options: dict[str, Any] = field(default_factory=dict)
-    run_policy: dict[str, Any] = field(default_factory=lambda: {
-        "timeout_s": 0, "retries": 0, "auto_diagnose": True, "tags": [],
-    })
     # LLM settings are optional per environment; credentials are never echoed.
     llm: dict[str, Any] = field(default_factory=dict)
     created_at: str = ""
@@ -73,9 +69,8 @@ class Environment:
             "endpoints": _redact_endpoints(self.endpoints, redact=redact),
             "role_bindings": dict(self.role_bindings),
             "targets": copy.deepcopy(self.targets),
-            "firmware": copy.deepcopy(self.firmware), "sim": copy.deepcopy(self.sim),
+            "sim": copy.deepcopy(self.sim),
             "ftp": copy.deepcopy(self.ftp), "case_options": copy.deepcopy(self.case_options),
-            "run_policy": copy.deepcopy(self.run_policy),
             "llm": _redact_llm(copy.deepcopy(self.llm)) if redact else copy.deepcopy(self.llm),
             "created_at": self.created_at, "updated_at": self.updated_at,
         }
@@ -231,6 +226,49 @@ class EnvironmentStore:
         self.dir = self.root / "environments"
         self.meta_path = self.root / "environments.yaml"
 
+
+    def migrate_legacy_fields(self) -> None:
+        """Move firmware/run_policy embedded in older environment files into config.json."""
+        if not self.dir.is_dir():
+            return
+        cfg_path = self.root / "config.json"
+        try:
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8")) if cfg_path.is_file() else {}
+        except (json.JSONDecodeError, OSError):
+            cfg = {}
+        if not isinstance(cfg, dict):
+            cfg = {}
+        changed = False
+        for p in sorted(self.dir.glob("*.json")):
+            try:
+                raw = json.loads(p.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError):
+                continue
+            if not isinstance(raw, dict):
+                continue
+            moved = False
+            fw = raw.pop("firmware", None)
+            if isinstance(fw, dict) and fw:
+                cfg.setdefault("firmware", {})
+                for k, v in fw.items():
+                    cfg["firmware"].setdefault(k, v)
+                moved = True
+            policy = raw.pop("run_policy", None)
+            if isinstance(policy, dict) and any(policy.get(k) for k in ("timeout_s", "retries", "auto_diagnose", "tags")):
+                from .config import normalize_run_policy
+                current = normalize_run_policy(cfg.get("run_policy"))
+                incoming = normalize_run_policy(policy)
+                for k in ("timeout_s", "retries", "tags"):
+                    if incoming.get(k) and not current.get(k):
+                        current[k] = incoming[k]
+                cfg["run_policy"] = current
+                moved = True
+            if moved:
+                p.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+                changed = True
+        if changed:
+            cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
     # ---- persistence ----------------------------------------------------
     def _meta(self) -> dict[str, Any]:
         if self.meta_path.is_file():
@@ -347,11 +385,9 @@ class EnvironmentStore:
             role_bindings={str(k): str(v) for k, v in (data.get("role_bindings") or {}).items()
                            if isinstance(data.get("role_bindings"), dict)},
             targets=_ensure_dict(data.get("targets"), "targets"),
-            firmware=_ensure_dict(data.get("firmware"), "firmware"),
             sim=_ensure_dict(data.get("sim"), "sim"),
             ftp=_ensure_dict(data.get("ftp"), "ftp"),
             case_options=_ensure_dict(data.get("case_options"), "case_options"),
-            run_policy=_clean_policy(data.get("run_policy")),
             llm=_ensure_dict(data.get("llm"), "llm"),
             created_at=now, updated_at=now,
         )
@@ -392,7 +428,7 @@ class EnvironmentStore:
             env.role_bindings = {str(k): str(v) for k, v in data["role_bindings"].items() if v}
         if "targets" in data and isinstance(data["targets"], dict):
             env.targets = copy.deepcopy(data["targets"])
-        for key in ("firmware", "sim", "ftp", "case_options", "run_policy"):
+        for key in ("sim", "ftp", "case_options"):
             if key in data:
                 value = _ensure_dict(data[key], key)
                 current = getattr(env, key)
@@ -497,10 +533,6 @@ class EnvironmentStore:
                 name: TargetConfig(name=name, **{k: v for k, v in tc.items() if k != "name"})
                 for name, tc in merged_targets.items()
             }
-        if env.firmware:
-            for k, v in env.firmware.items():
-                if hasattr(cfg.firmware, k):
-                    setattr(cfg.firmware, k, v)
         if env.sim:
             sim = dict(cfg.sim or {})
             sim.update(env.sim)
@@ -548,20 +580,3 @@ def _clean_dut(value: Any) -> dict[str, str]:
         "hardware_rev": str(value.get("hardware_rev") or "").strip(),
     }
 
-
-def _clean_policy(value: Any) -> dict[str, Any]:
-    base = {"timeout_s": 0, "retries": 0, "auto_diagnose": True, "tags": []}
-    if not isinstance(value, dict):
-        return base
-    out = dict(base)
-    try:
-        out["timeout_s"] = max(0, int(value.get("timeout_s", 0) or 0))
-    except (TypeError, ValueError):
-        pass
-    try:
-        out["retries"] = max(0, int(value.get("retries", 0) or 0))
-    except (TypeError, ValueError):
-        pass
-    out["auto_diagnose"] = bool(value.get("auto_diagnose", True))
-    out["tags"] = _str_list(value.get("tags"))
-    return out

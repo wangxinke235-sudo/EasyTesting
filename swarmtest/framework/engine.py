@@ -31,7 +31,10 @@ class TestEngine:
 
     async def run_case(self, case_cls: Type[TestCase]) -> CaseResult:
         opts = dict(self.config.case_options.get(case_cls.name, {}))
-        retries = int(opts.get("retries", self.config.case_options.get("retries", 0)) or 0)
+        policy = self.config.run_policy or {}
+        retries = int(opts.get("retries",
+                              self.config.case_options.get("retries",
+                                                            policy.get("retries", 0))) or 0)
         max_attempts = max(1, retries + 1)
         result: CaseResult | None = None
         for attempt in range(1, max_attempts + 1):
@@ -72,10 +75,12 @@ class TestEngine:
                 if not ctx.options.get("skip_run", False):
                     await case.run()
 
-            await asyncio.wait_for(body(), timeout=case_cls.timeout)
+            timeout_s = float(self.config.run_policy.get("timeout_s", 0) or 0)
+            effective_timeout = timeout_s if timeout_s > 0 else case_cls.timeout
+            await asyncio.wait_for(body(), timeout=effective_timeout)
         except asyncio.TimeoutError:
             status = "timeout"
-            error = f"case exceeded timeout {case_cls.timeout}s"
+            error = f"case exceeded timeout {effective_timeout}s"
             self.logger.error(error)
         except Exception as exc:  # noqa: BLE001
             status = "error"

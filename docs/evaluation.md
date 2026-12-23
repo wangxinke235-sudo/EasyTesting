@@ -1,6 +1,6 @@
 # 评测层（参考 fe2/evals 设计）
 
-`fpga_autotest/evaluation/` 按 `fe2/evals` 的模型实现**加权评分 + 多次迭代 + SQLite 持久化 + 套件入口**，
+`swarmtest/evaluation/` 按 `fe2/evals` 的模型实现**加权评分 + 多次迭代 + SQLite 持久化 + 套件入口**，
 与原有 `framework/` 执行层并存：`framework` 管“怎么跑用例”，`evaluation` 管“怎么给用例打分/聚合/留档”。
 
 ## 概念对照（fe2 → 本平台）
@@ -14,7 +14,7 @@
 | `Suite` + `load_suite` | 同名 | `.py` 文件导出 `suite = Suite(...)` |
 | `evals/reporting.py::summarize_results` | 同名 + `write_eval_report` | 聚合 `SummaryReport` 并输出 `report.json/md` |
 | `EvalStore`（SQLite，WAL） | 同名 | `eval_runs` / `eval_cases` / `eval_iterations` 三表 |
-| `evals/cli.py`（list/run/summarize） | `eval list|run|summarize` 子命令 | 入口 `uv run autotest eval ...` |
+| `evals/cli.py`（list/run/summarize） | `eval list|run|summarize` 子命令 | 入口 `uv run swarmtest eval ...` |
 
 ## 内置评分项（每个任务自动获得，合计权重 0.30）
 
@@ -31,21 +31,21 @@
 
 ```bash
 # 列出套件内任务
-uv run autotest eval list --suite workspace/projects/<project>/evals/smoke_suite.py
+uv run swarmtest eval list --suite workspace/projects/<project>/evals/smoke_suite.py
 # 在模拟器上运行（默认写入 evals/ 目录）
-uv run autotest eval run workspace/projects/<project>/evals/smoke_suite.py --sim
+uv run swarmtest eval run workspace/projects/<project>/evals/smoke_suite.py --sim
 # 覆盖迭代次数、指定输出目录、允许失败
-uv run autotest eval run workspace/projects/<project>/evals/smoke_suite.py --sim --iterations 3 --dir /tmp/evals
+uv run swarmtest eval run workspace/projects/<project>/evals/smoke_suite.py --sim --iterations 3 --dir /tmp/evals
 # 回看历史运行
-uv run autotest eval summarize --dir /tmp/evals [RUN_ID] [--report]
+uv run swarmtest eval summarize --dir /tmp/evals [RUN_ID] [--report]
 ```
 
 ## 编写套件
 
 ```python
 # workspace/projects/<project>/evals/my_suite.py
-from fpga_autotest.framework.project import load_project
-from fpga_autotest.evaluation import CaseTask, Suite
+from swarmtest.framework.project import load_project
+from swarmtest.evaluation import CaseTask, Suite
 
 _reg = load_project().load_cases()
 suite = Suite(
@@ -57,7 +57,7 @@ suite = Suite(
 自定义评分任务：
 
 ```python
-from fpga_autotest.evaluation import CaseTask, CriterionResult, TaskArtifacts, criterion
+from swarmtest.evaluation import CaseTask, CriterionResult, TaskArtifacts, criterion
 
 class MyScoreTask(CaseTask):
     @criterion("readback_ok", 0.70)

@@ -13,7 +13,7 @@ under an untracked workspace directory:
         forms/                     # case-form files
         evals/                     # eval suites
 
-Workspace root can be overridden with FPGA_AUTOTEST_WORKSPACE.
+Workspace root can be overridden with SWARMTEST_WORKSPACE.
 """
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ def repo_root() -> Path:
 
 
 def workspace_root() -> Path:
-    env = os.environ.get("FPGA_AUTOTEST_WORKSPACE")
+    env = os.environ.get("SWARMTEST_WORKSPACE")
     return Path(env) if env else repo_root() / "workspace"
 
 
@@ -101,6 +101,54 @@ class Project:
         p = self.root / "config.json"
         return p if p.is_file() else None
 
+    @property
+    def settings_path(self) -> Path:
+        """Project-level firmware + run policy live in config.json (shared by environments)."""
+        return self.root / "config.json"
+
+    def load_config_dict(self) -> dict[str, Any]:
+        import json
+        p = self.config_path
+        if p is None:
+            return {}
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def save_config_dict(self, data: dict[str, Any]) -> Path:
+        import json
+        p = self.settings_path
+        p.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        return p
+
+    def project_settings(self) -> dict[str, Any]:
+        """Firmware and run_policy belong to the project and apply to every environment."""
+        from .config import FirmwareConfig, normalize_run_policy
+        raw = self.load_config_dict()
+        fw_raw = raw.get("firmware") or {}
+        fw = FirmwareConfig(**{k: v for k, v in fw_raw.items() if hasattr(FirmwareConfig, k)})
+        return {
+            "project": self.name,
+            "config_path": str(self.settings_path),
+            "firmware": {**fw.__dict__, **fw_raw},
+            "run_policy": normalize_run_policy(raw.get("run_policy")),
+        }
+
+    def update_project_settings(self, data: dict[str, Any]) -> dict[str, Any]:
+        """Persist firmware / run_policy edits into the project's config.json."""
+        from .config import normalize_run_policy
+        raw = self.load_config_dict()
+        if isinstance(data.get("firmware"), dict):
+            fw = dict(raw.get("firmware") or {})
+            fw.update({k: v for k, v in data["firmware"].items() if v is not None})
+            raw["firmware"] = fw
+        if "run_policy" in data:
+            raw["run_policy"] = normalize_run_policy(data["run_policy"])
+        self.save_config_dict(raw)
+        return self.project_settings()
+
     def knowledge(self) -> KnowledgeBase | None:
         if self.knowledge_dir.is_dir() or self.common_knowledge_dir.is_dir():
             try:
@@ -109,6 +157,22 @@ class Project:
                 return None
         return None
 
+    def case_meta(self) -> dict[str, dict[str, Any]]:
+        """Project-level case detail metadata (workspace/projects/<p>/case_meta.yaml)."""
+        p = self.root / "case_meta.yaml"
+        if not p.is_file():
+            return {}
+        try:
+            data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+        except (yaml.YAMLError, OSError):
+            return {}
+        cases = data.get("cases", data) if isinstance(data, dict) else {}
+        if isinstance(cases, list):
+            return {str(c.get("name", "")): c for c in cases if isinstance(c, dict) and c.get("name")}
+        if isinstance(cases, dict):
+            return {str(k): v for k, v in cases.items() if isinstance(v, dict)}
+        return {}
+
     def load_cases(self) -> CaseRegistry:
         reg = CaseRegistry()
         if not self.cases_dir.is_dir():
@@ -116,7 +180,7 @@ class Project:
         for path in sorted(self.cases_dir.glob("*.py")):
             if path.name.startswith("_"):
                 continue
-            mod_name = f"fpga_project_{self.name}_{path.stem}"
+            mod_name = f"swarm_case_{self.name}_{path.stem}"
             spec = importlib.util.spec_from_file_location(mod_name, path)
             if spec is None or spec.loader is None:
                 continue

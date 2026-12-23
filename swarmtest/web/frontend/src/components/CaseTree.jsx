@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronRight, ChevronDown, Folder, FolderOpen, FileCode2, Search, CheckSquare, Square } from "lucide-react";
+import { ChevronRight, ChevronDown, Folder, FolderOpen, FileCode2, Search, CheckSquare, Square, Info } from "lucide-react";
 import { Badge, Btn } from "../ui";
 
 function buildTree(cases) {
@@ -34,7 +34,7 @@ function collectCases(node) {
   return out;
 }
 
-export default function CaseTree({ cases, selected, setSelected, onRunSelected, disabledRun }) {
+export default function CaseTree({ cases, selected, setSelected, onRunSelected, disabledRun, onOpenCase }) {
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState(() => new Set());
   const autoExpanded = useRef(false);
@@ -128,17 +128,26 @@ export default function CaseTree({ cases, selected, setSelected, onRunSelected, 
           <div>
             {(node.children || []).map(ch => renderNode(ch, isRoot ? 0 : depth + 1))}
             {(node.cases || []).map(c => (
-              <label key={c.name} title={`${c.title || ""}${c.tags?.length ? " · " + c.tags.join(",") : ""}`}
-                className={`flex cursor-pointer items-center gap-1.5 rounded px-1.5 py-1 text-[12px] ${
+              <div key={c.name} title={`${c.title || ""}${c.tags?.length ? " · " + c.tags.join(",") : ""}`}
+                className={`group flex items-center gap-1.5 rounded px-1.5 py-1 text-[12px] ${
                   selected.has(c.name) ? "bg-[var(--accent-soft)]" : "hover:bg-gray-50"}`}
                 style={{ paddingLeft: 8 + (isRoot ? 0 : depth + 1) * 12 }}>
-                <input type="checkbox" checked={selected.has(c.name)} onChange={() => toggleCase(c.name)} className="flex-none" />
-                <FileCode2 size={12} className="flex-none text-gray-400" />
-                <span className="min-w-0 flex-1">
-                  <span className="mono block truncate">{c.name}</span>
-                  <span className="block truncate text-[10px] text-gray-400">{c.title}</span>
-                </span>
-              </label>
+                <input type="checkbox" checked={selected.has(c.name)} onChange={() => toggleCase(c.name)}
+                  className="flex-none cursor-pointer" title="选择用于运行" />
+                <button onClick={() => onOpenCase && onOpenCase(c.name)}
+                  className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                  title="查看用例详情（描述 / 执行过程 / 成功依据）">
+                  <FileCode2 size={12} className="flex-none text-gray-400" />
+                  <span className="min-w-0 flex-1">
+                    <span className="mono block truncate hover:text-[var(--accent)]">{c.name}</span>
+                    <span className="block truncate text-[10px] text-gray-400">{c.title}</span>
+                  </span>
+                </button>
+                <button onClick={() => onOpenCase && onOpenCase(c.name)} title="用例详情"
+                  className="invisible flex-none rounded p-0.5 text-gray-400 hover:text-[var(--accent)] group-hover:visible">
+                  <Info size={12} />
+                </button>
+              </div>
             ))}
           </div>
         )}

@@ -29,7 +29,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from ..agent.runner import AgentRunner, make_agent_runner
 from ..agent.store import AgentStore, new_agent_run_id
@@ -133,6 +133,197 @@ class AgentService:
         self._env_store = None
         self.environment_store = self._resolve_environment_store()
 
+    # ---- case catalog / detail ------------------------------------------
+    def case_classes(self) -> list[Any]:
+        if self._registry is not None:
+            return list(self._registry.cases)
+        case_registry.reload_registry()
+        return list(case_registry.ALL_CASES)
+
+    def case_info(self, cls: Any) -> dict[str, Any]:
+        return {
+            "name": cls.name,
+            "title": cls.title,
+            "tags": list(cls.tags),
+            "description": getattr(cls, "description", ""),
+            "category": getattr(cls, "category", "") or "",
+            "form_id": getattr(cls, "form_id", "") or "",
+            "timeout": getattr(cls, "timeout", 600),
+            "product": getattr(cls, "product", ""),
+        }
+
+    def _case_form_row(self, cls: Any, meta_file: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        """Look up the Excel case-form row for a case via its form_id (or name)."""
+        import json
+        from ..framework.project import load_project
+        try:
+            project = load_project()
+        except FileNotFoundError:
+            return None
+        fid = getattr(cls, "form_id", "") or (meta_file or {}).get("form_id", "") or cls.name
+        for path in sorted(project.forms_dir.glob("*.json")):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError):
+                continue
+            rows = data.get("cases", data) if isinstance(data, dict) else data
+            for row in rows:
+                if isinstance(row, dict) and str(row.get("id", "")) == fid:
+                    return row
+        return None
+
+    def _case_source_info(self, cls: Any) -> dict[str, Any]:
+        import inspect
+        try:
+            src = inspect.getsourcefile(cls) or ""
+            _, line = inspect.getsourcelines(cls)
+        except (OSError, TypeError):
+            src, line = "", 0
+        try:
+            from ..framework.project import load_project
+            root = load_project().root
+            rel = str(Path(src).resolve().relative_to(root.resolve())) if src else ""
+        except (FileNotFoundError, ValueError):
+            rel = Path(src).name if src else ""
+        return {"file": rel, "line": line, "timeout": getattr(cls, "timeout", 600)}
+
+    def case_detail(self, case_name: str, *, run_limit: int = 10) -> dict[str, Any] | None:
+        """Full detail payload for one case: metadata, checks contract, recent runs."""
+        classes = {c.name: c for c in self.case_classes()}
+        cls = classes.get(case_name)
+        if cls is None:
+            return None
+        project = self._project()
+        meta_file = project.case_meta().get(cls.name, {}) if project is not None else {}
+        form = self._case_form_row(cls, meta_file)
+        meta = self.case_info(cls)
+        if meta_file.get("form_id"):
+            meta["form_id"] = meta_file["form_id"]
+        def pick(attr: str, *keys: str, default=""):
+            return (getattr(cls, attr, "") or next((meta_file[k] for k in keys if meta_file.get(k)), "")
+                    or next(((form or {}).get(k) for k in keys if (form or {}).get(k)), "") or default)
+        steps_meta = list(getattr(cls, "steps", ()) or meta_file.get("steps") or [])
+        criteria = list(getattr(cls, "success_criteria", ()) or meta_file.get("success_criteria") or [])
+        detail = {
+            "case": {
+                **meta,
+                "description": pick("description", "description", "desc"),
+                "preconditions": pick("preconditions", "preconditions", "pre"),
+                "steps_meta": steps_meta,
+                "success_criteria": criteria,
+                "source": self._case_source_info(cls),
+            },
+            "form": None,
+            "knowledge": {},
+            "recent_runs": [],
+        }
+        if form:
+            detail["form"] = {
+                "id": form.get("id", ""),
+                "name": form.get("name", ""),
+                "path": form.get("path", []),
+                "feature": form.get("feature", ""),
+                "desc": form.get("desc", ""),
+                "pre": form.get("pre", ""),
+                "steps": form.get("steps", ""),
+                "expect": form.get("expect", ""),
+                "note": form.get("note", ""),
+                "level": form.get("level", ""),
+                "tp": form.get("tp", ""),
+                "auto": form.get("auto", ""),
+            }
+        kb = self._kb()
+        if kb is not None:
+            hits = kb.search(case_name, limit=10)
+            related = kb.search(meta["title"], limit=5) if meta.get("title") else []
+            detail["knowledge"] = {
+                "testpoints": [h for h in hits if h.get("kind") == "testpoint"][:5],
+                "docs": [h for h in (hits + related) if h.get("kind") == "doc"][:5],
+                "registers": [h for h in (hits + related) if h.get("kind") == "register"][:5],
+            }
+        # recent executions from the agent store
+        runs = []
+        for r in self.store.list_runs():
+            if len(runs) >= run_limit:
+                break
+            for c in self.store.get_cases(r["run_id"]):
+                if c.get("case_name") != case_name:
+                    continue
+                runs.append(self._case_run_summary(r, c))
+                break
+        detail["recent_runs"] = runs
+        return detail
+
+    @staticmethod
+    def _case_run_summary(run: dict[str, Any], case: dict[str, Any]) -> dict[str, Any]:
+        checks = case.get("checks") or {}
+        results = checks.get("checks") or checks.get("results") or []
+        passed = checks.get("passed")
+        total = checks.get("total")
+        if passed is None and results:
+            passed = sum(1 for r in results if r.get("passed"))
+            total = len(results)
+        return {
+            "run_id": run["run_id"],
+            "started_at": run.get("started_at"),
+            "finished_at": run.get("finished_at"),
+            "run_status": run.get("status"),
+            "verdict": run.get("verdict"),
+            "status": case.get("status"),
+            "duration_s": case.get("duration_s"),
+            "error": case.get("error"),
+            "checks_passed": passed or 0,
+            "checks_total": total or 0,
+            "has_diagnosis": bool(case.get("diagnosis")),
+        }
+
+
+    # ---- project settings (firmware + run policy) ------------------------
+    def _project(self):
+        try:
+            from ..framework.project import load_project
+            return load_project()
+        except FileNotFoundError:
+            return None
+
+    def project_settings(self) -> dict[str, Any]:
+        """Firmware + run policy are project-scoped and shared by every environment."""
+        project = self._project()
+        if project is not None:
+            data = project.project_settings()
+        else:
+            from ..framework.config import normalize_run_policy
+            data = {
+                "project": "",
+                "config_path": "",
+                "firmware": dict(self.config.firmware.__dict__),
+                "run_policy": normalize_run_policy(self.config.run_policy),
+            }
+        data["effective"] = {
+            "firmware_repo": self.config.firmware.repo_dir,
+            "defconfig": self.config.firmware.defconfig,
+            "product": self.config.firmware.product,
+            "artifact_name": self.config.firmware.artifact_name,
+        }
+        return data
+
+    def update_project_settings(self, data: dict[str, Any]) -> dict[str, Any]:
+        project = self._project()
+        if project is None:
+            raise ValueError("project workspace not available")
+        settings = project.update_project_settings(data or {})
+        # keep the live config in sync so the next run uses the new policy/firmware
+        from ..framework.config import FirmwareConfig, normalize_run_policy
+        fw_raw = settings.get("firmware") or {}
+        try:
+            self.config.firmware = FirmwareConfig(
+                **{k: v for k, v in fw_raw.items() if hasattr(FirmwareConfig, k)})
+        except TypeError:
+            pass
+        if "run_policy" in (data or {}):
+            self.config.run_policy = normalize_run_policy(settings.get("run_policy"))
+        return self.project_settings()
+
     # ---- platform / environment management ------------------------------
     def _resolve_environment_store(self):
         from ..framework.environment import EnvironmentStore
@@ -141,7 +332,12 @@ class AgentService:
             project = load_project()
         except FileNotFoundError:
             return None
-        return EnvironmentStore(project.root, project.name)
+        store = EnvironmentStore(project.root, project.name)
+        try:
+            store.migrate_legacy_fields()
+        except Exception:  # noqa: BLE001 - migration must never block startup
+            pass
+        return store
 
     def _env_json(self, env, *, include_config_summary: bool = False) -> dict[str, Any]:
         data = env.to_dict(redact=True)
@@ -853,17 +1049,20 @@ def _make_handler(service: AgentService):
                                  "environment": active_env})
                 return
             if path == "/api/cases":
-                if service._registry is not None:
-                    all_cases = service._registry.cases
-                else:
-                    case_registry.reload_registry()
-                    all_cases = case_registry.ALL_CASES
-                self._send_json([
-                    {"name": c.name, "title": c.title, "tags": list(c.tags),
-                     "description": getattr(c, "description", ""),
-                     "category": getattr(c, "category", "") or ""}
-                    for c in all_cases
-                ])
+                self._send_json([service.case_info(c) for c in service.case_classes()])
+                return
+            if path.startswith("/api/cases/"):
+                name = unquote(path[len("/api/cases/"):])
+                limit_raw = (qs.get("run_limit") or ["10"])[0]
+                limit = int(limit_raw) if str(limit_raw).isdigit() else 10
+                detail = service.case_detail(name, run_limit=limit)
+                if detail is None:
+                    self._send_json({"error": "case not found"}, 404)
+                    return
+                self._send_json(detail)
+                return
+            if path == "/api/project/settings":
+                self._send_json(service.project_settings())
                 return
             if path == "/api/knowledge/summary":
                 self._send_json({"knowledge": service.knowledge_summary()})
@@ -980,6 +1179,15 @@ def _make_handler(service: AgentService):
         def do_PUT(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
             path = parsed.path
+            if path == "/api/project/settings":
+                body = self._read_body()
+                try:
+                    settings = service.update_project_settings(body)
+                except ValueError as exc:
+                    self._send_json({"error": str(exc)}, 400)
+                    return
+                self._send_json(settings)
+                return
             if path.startswith("/api/environments/"):
                 env_id = path[len("/api/environments/"):]
                 body = self._read_body()
@@ -1275,14 +1483,14 @@ def serve_web(config: PlatformConfig, *, host: str = "127.0.0.1", port: int = 80
             print(
                 f"启动失败：端口 {port} 已被占用（{host}:{port}）。\n"
                 f"  1) 查看占用进程：lsof -iTCP:{port} -sTCP:LISTEN -P -n\n"
-                f"  2) 停止占用进程后重试，或改用其他端口：autotest web --port {port + 1}",
+                f"  2) 停止占用进程后重试，或改用其他端口：swarmtest web --port {port + 1}",
                 file=sys.stderr,
             )
             raise SystemExit(1) from None
         print(f"启动失败：无法监听 {host}:{port}：{exc}", file=sys.stderr)
         raise SystemExit(1) from None
     bound_port = httpd.server_address[1]
-    print(f"自动化测试工作台: http://{host}:{bound_port}")
+    print(f"SwarmTest 工作台: http://{host}:{bound_port}")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

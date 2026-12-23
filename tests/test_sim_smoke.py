@@ -10,8 +10,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from fpga_autotest.cases.base import ShellCase  # noqa: E402
-from fpga_autotest.framework.config import PlatformConfig, TargetConfig  # noqa: E402
+from swarmtest.cases.base import ShellCase  # noqa: E402
+from swarmtest.framework.config import PlatformConfig, TargetConfig  # noqa: E402
 
 _CFG = PlatformConfig(
     sim={"autostart": True, "port": 0},
@@ -42,8 +42,8 @@ class DfsPerCoreTest(ShellCase):
         self.check("cur_freq reads back 2000", "core 0 freq is 2000" in freq,
                    expected="core 0 freq is 2000", actual=freq)
 
-from fpga_autotest.framework import engine as engine_mod  # noqa: E402
-from fpga_autotest.sim.server import SimServer  # noqa: E402
+from swarmtest.framework import engine as engine_mod  # noqa: E402
+from swarmtest.sim.server import SimServer  # noqa: E402
 
 
 @pytest.mark.asyncio
@@ -57,7 +57,7 @@ async def test_long_reply_not_truncated(tmp_path: Path) -> None:
         tc.send_chunk_size = 64
         engine = engine_mod.TestEngine(cfg, tmp_path / "runs")
         ctx = None
-        from fpga_autotest.framework.case import TestContext, StepLogger
+        from swarmtest.framework.case import TestContext, StepLogger
         log = StepLogger(tmp_path / "run.log")
         ctx = TestContext(config=cfg, case_name="smoke", run_dir=tmp_path, logger=log)
         tm = await ctx.target("ipu")
@@ -90,7 +90,7 @@ async def test_dfs_case_passes_against_simulator(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_firmware_fault_injection_breaks_register_readback(tmp_path: Path) -> None:
     """Field-stuck fault emulates a firmware bug: command OK but register stale."""
-    from fpga_autotest.sim.state import PPU_CPU_ATS_BASE
+    from swarmtest.sim.state import PPU_CPU_ATS_BASE
 
     cfg = PlatformConfig(
         sim={"autostart": True, "port": 0},

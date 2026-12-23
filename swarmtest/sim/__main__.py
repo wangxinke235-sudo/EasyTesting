@@ -1,4 +1,4 @@
-"""Run the local firmware simulator: python -m fpga_autotest.sim [--port N]."""
+"""Run the local firmware simulator: python -m swarmtest.sim [--port N]."""
 from __future__ import annotations
 
 import argparse

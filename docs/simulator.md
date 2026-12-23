@@ -1,12 +1,12 @@
 # 本地固件模拟器
 
-`fpga_autotest/sim` 提供一个可配置的固件 shell 模拟器，用于无硬件环境下离线回归。
+`swarmtest/sim` 提供一个可配置的固件 shell 模拟器，用于无硬件环境下离线回归。
 命令输出格式对齐目标固件源码；地址拓扑与寄存器模型由本地知识库/配置决定，不写死在框架里。
 
 ## 启动
 
 ```bash
-uv run autotest sim --port 2323
+uv run swarmtest sim --port 2323
 ```
 
 或由 `run --sim` / `sim.autostart=true` 自动启动并重定向 target 连接。
@@ -18,12 +18,12 @@ uv run autotest sim --port 2323
 - 固件业务命令：频率/温度/功耗/告警/DFX/PMC 等控制在模拟器中按子命令路由
 - `simctl load|info|reset`：模拟烧写、版本回读、复位状态
 
-具体支持的命令以 `fpga_autotest/sim/server.py` 的 `_cmd_*` 路由为准；新增项目命令可在
+具体支持的命令以 `swarmtest/sim/server.py` 的 `_cmd_*` 路由为准；新增项目命令可在
 `FirmwareSim` 中扩展，或在真实硬件上运行。
 
 ## 地址与拓扑
 
-地址映射由 `SimState`（`fpga_autotest/sim/state.py`）与本地知识库共同描述：
+地址映射由 `SimState`（`swarmtest/sim/state.py`）与本地知识库共同描述：
 
 - 核数、基址、stride、外设块均由配置/模型定义
 - 项目相关的地址符号、寄存器定义、位域说明放在 `workspace/projects/<project>/knowledge/`

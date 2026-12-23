@@ -1,4 +1,4 @@
-"""Allow `python -m fpga_autotest`."""
+"""Allow `python -m swarmtest`."""
 from .cli import main
 
 if __name__ == "__main__":
