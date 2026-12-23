@@ -620,7 +620,10 @@ class AgentService:
         else:
             cases = list(all_cases)
         run_id = new_agent_run_id()
-
+        # Pre-create the run row synchronously so clients polling
+        # GET /api/agent/runs/<id> right after POST never race the worker thread.
+        self.store.create_run(run_id, meta={"cases": [c.name for c in cases],
+                                            "dut_id": self.config.dut_id})
         # deep-copy config so simulator redirection does not leak between runs
         import copy
         env_used = None

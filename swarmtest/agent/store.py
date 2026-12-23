@@ -125,7 +125,8 @@ class AgentStore:
     def create_run(self, run_id: str, meta: dict[str, Any] | None = None) -> None:
         with self._lock, self._conn:
             self._execute(
-                "INSERT INTO agent_runs(run_id, started_at, status, meta) VALUES (?, ?, 'running', ?)",
+                "INSERT INTO agent_runs(run_id, started_at, status, meta) VALUES (?, ?, 'running', ?) "
+                "ON CONFLICT(run_id) DO UPDATE SET status='running', meta=excluded.meta",
                 (run_id, _now(), _dumps(meta or {})),
             )
 
