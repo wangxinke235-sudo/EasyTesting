@@ -138,11 +138,12 @@ async def test_standalone_bundle_runs_case_against_simulator(tmp_path: Path) -> 
         assert data["results"][0]["status"] == "passed"
         assert data["results"][0]["checks"]["failed"] == 0
 
-        # --list works without any target
-        proc2 = subprocess.run([str(VENV_PY), str(case_script), "--list"],
-                               cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
-        assert proc2.returncode == 0
-        assert "EXPORT_SMOKE_001" in proc2.stdout
+        # script body is flat: no arg-parsing noise in the setup path, just config + run
+        body = case_script.read_text(encoding="utf-8")
+        assert "resolve_config_or_exit()" in body
+        assert "asyncio.run(run_cases(CASES, ['EXPORT_SMOKE_001'], config" in body
+        assert "for _name in sorted(_CASES)" not in body
+        assert "if _args.list" not in body
     finally:
         # daemon thread; no clean stop needed for the test process
         assert thread.is_alive() or not thread.is_alive()

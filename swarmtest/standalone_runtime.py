@@ -584,12 +584,50 @@ def _materialize_data() -> None:
     root = Path(tempfile.mkdtemp(prefix="exported_cases_"))
     _DATA_ROOT = root
     atexit.register(shutil.rmtree, root, True)
-    reg_dir = root / "projects" / "standalone" / "iautos_data" / "reg_info"
-    reg_dir.mkdir(parents=True, exist_ok=True)
+    base_dir = root / "projects" / "standalone" / "iautos_data"
+    base_dir.mkdir(parents=True, exist_ok=True)
     for name, encoded in _EXPORTED_DATA.items():
-        target = reg_dir / name
+        if name.startswith("ftp/"):
+            # FTP payload files are served by the local ftpd shim so case code's
+            # `get_file(name)` works unchanged.
+            target = base_dir / "ftp_files" / name[len("ftp/"):]
+        else:
+            target = base_dir / "reg_info" / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(zlib.decompress(base64.b64decode(encoded)))
+    ftp_dir = base_dir / "ftp_files"
+    if ftp_dir.is_dir():
+        _start_local_ftpd(ftp_dir)
+
+
+def _start_local_ftpd(files_dir: Path) -> None:
+    """Serve embedded FTP files on 127.0.0.1:2121 with a minimal ftpd.
+
+    Case code runs `ftpget -u <user> -p <pass> <host> <name>`; the shim accepts
+    any login and serves only the embedded files, so no external FTP server is
+    needed. Silently skips when pyftpdlib is unavailable or the port is taken.
+    """
+    try:
+        from pyftpdlib.authorizers import DummyAuthorizer
+        from pyftpdlib.handlers import FTPHandler
+        from pyftpdlib.servers import FTPServer
+    except ImportError:
+        return
+    import threading
+
+    def _serve() -> None:
+        authorizer = DummyAuthorizer()
+        authorizer.add_user("ftpuser", "ftpuser", str(files_dir), perm="elr")
+        handler = FTPHandler
+        handler.authorizer = authorizer
+        handler.banner = "embedded export ftpd"
+        try:
+            server = FTPServer(("127.0.0.1", 2121), handler)
+        except OSError:
+            return
+        server.serve_forever()
+
+    threading.Thread(target=_serve, daemon=True).start()
 
 
 def _make_module(name: str, attrs: dict[str, Any]) -> types.ModuleType:

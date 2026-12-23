@@ -381,6 +381,33 @@ def _referenced_data_files(project: Project, sources: Iterable[str]) -> list[Pat
     return files
 
 
+def _case_ftp_files(case_sources: dict[str, str],
+                    ftp_root: Path | None = None) -> dict[str, list[str]]:
+    """Map case id -> embedded FTP file list (only files that exist on disk).
+
+    Case code fetches payloads at runtime via `get_file(name)`; available files
+    are embedded into the shared runtime and served by a local ftpd shim.
+    """
+    out: dict[str, list[str]] = {}
+    for name, src in case_sources.items():
+        found: list[str] = []
+        for match in re.findall(r"get_file\(\s*['\"]([^'\"]+)['\"]\s*\)", src):
+            fname = match.strip()
+            if fname.endswith(" &"):
+                fname = fname[:-2].strip()
+            if fname and fname not in found:
+                found.append(fname)
+        out[name] = found
+    if ftp_root is not None and ftp_root.is_dir():
+        available = {p.name for p in ftp_root.iterdir() if p.is_file()}
+        out = {case: [f for f in files if f in available]
+               for case, files in out.items()}
+    return out
+
+
+FTP_FILES_SOURCE_DIR = Path("/mnt/d/FTP_File")
+
+
 def export_python(cases: Iterable[Type[TestCase]], out_path: str | Path, *,
                   project: Project | None = None) -> Path:
     """Export per-case standalone scripts.
@@ -408,9 +435,18 @@ def export_python(cases: Iterable[Type[TestCase]], out_path: str | Path, *,
         case_sources[case_cls.name] = src_file.resolve().read_text(encoding="utf-8")
         case_titles[case_cls.name] = getattr(case_cls, "title", "") or ""
     data_files = _referenced_data_files(project, [compat_src, base_src, *case_sources.values()])
+    # FTP payload files (fetched by cases via get_file at runtime) are embedded
+    # into the shared runtime when available locally; the runtime's ftpd shim
+    # serves them so `ftpget` inside case code works with no external server.
+    ftp_avail = _case_ftp_files(case_sources, FTP_FILES_SOURCE_DIR)
+    embedded_ftp: set[str] = set()
+    for files in ftp_avail.values():
+        embedded_ftp.update(files)
     embedded_data = "\n".join(
-        f"    {json.dumps(p.name)}: {json.dumps(base64.b64encode(zlib.compress(p.read_bytes())).decode('ascii'))},"
-        for p in data_files
+        [f"    {json.dumps(p.name)}: {json.dumps(base64.b64encode(zlib.compress(p.read_bytes())).decode('ascii'))},"
+         for p in data_files]
+        + [f"    {json.dumps(f'ftp/{f}')}: {json.dumps(base64.b64encode(zlib.compress((FTP_FILES_SOURCE_DIR / f).read_bytes())).decode('ascii'))},"
+           for f in sorted(embedded_ftp)]
     )
     # shared runtime is case-agnostic: each case script injects its own source
     runtime_parts = [
@@ -486,14 +522,21 @@ def load_config(path: str | os.PathLike[str]) -> PlatformConfig:
     return PlatformConfig.load(path)
 
 
-def resolve_config(args: argparse.Namespace) -> PlatformConfig:
-    """--config file > $SWARMTEST_CONFIG > --ipu-host shortcut."""
+def resolve_config(args: argparse.Namespace | None = None) -> PlatformConfig:
+    """--config file > $SWARMTEST_CONFIG > --ipu-host shortcut (None = parse argv)."""
+    if args is None:
+        args = parse_args()
     config_path = args.config or os.environ.get("SWARMTEST_CONFIG")
     if config_path:
         return PlatformConfig.load(config_path)
     if getattr(args, "ipu_host", None):
         return quick_config(args.ipu_host, args.ipu_port, args.ipu_prompt)
     raise SystemExit("ERROR: provide --config <config.json> or --ipu-host <host> (telnet target)")
+
+
+def resolve_config_or_exit(argv: list[str] | None = None) -> PlatformConfig:
+    """Resolve config from CLI/env; exits with usage when neither is given."""
+    return resolve_config(parse_args(argv))
 
 
 async def run_cases(cases: dict[str, type], names: list[str], config: PlatformConfig,
@@ -544,36 +587,45 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     utils_path = out / "swarmtest_utils.py"
     utils_path.write_text(utils_src, encoding="utf-8")
 
-    # 3. one runner script per case
+    # 3. one runner script per case — flat, readable, no arg-parsing noise:
+    #    config comes from args/env via utils (or a 3-line default below),
+    #    everything else is plain calls a reader can follow top-to-bottom.
     for name, title in case_titles.items():
+        ftp_note = ""
+        files = ftp_avail.get(name) or []
+        missing = sorted(set(_case_ftp_files({name: case_sources[name]}).get(name, [])) - set(files))
+        if files or missing:
+            parts = [f"FTP files this case fetches via get_file():"]
+            if files:
+                parts.append("  embedded + served by local ftpd shim: " + ", ".join(files))
+            if missing:
+                parts.append("  NOT embedded (source file unavailable): " + ", ".join(missing))
+            ftp_note = "\n".join(parts) + "\n"
         script = (
-            f'#!/usr/bin/env python3\n'
-            f'"""{title or name}\n\n'
-            f'Standalone export — run:  python {name}.py --ipu-host <host> [--config config.json]\n'
-            f'Requires: telnetlib3 (telnet) / asyncssh (SSH); no swarmtest package needed.\n'
-            f'Share: swarmtest_runtime.py + swarmtest_utils.py must sit next to this file.\n'
+            f'"""{title or name} — standalone export (case {name}).\n\n'
+            f'Run:   python {name}.py --ipu-host <host> [--config config.json]\n'
+            f'Deps:  telnetlib3 (telnet) / asyncssh (SSH); swarmtest_runtime.py and\n'
+            f'       swarmtest_utils.py sit next to this file; no swarmtest package.\n'
+            f'{ftp_note}'
             f'"""\n'
             f'import asyncio\n'
             f'\n'
             f'import swarmtest_runtime\n'
+            f'from swarmtest_utils import load_config, quick_config, resolve_config_or_exit, run_cases\n'
             f'\n'
-            f'# inject this case\'s source into the shared runtime, then load it\n'
+            f'# this case\'s source (embedded by the exporter), loaded into the shared runtime\n'
             f'swarmtest_runtime._EXPORTED_CASE_SOURCE = {case_sources[name]!r}\n'
-            f'_CASES = swarmtest_runtime.load_exported_cases()\n'
+            f'CASES = swarmtest_runtime.load_exported_cases()\n'
             f'\n'
-            f'from swarmtest_utils import parse_args, resolve_config, run_cases\n'
+            f'# target config: --config file > $SWARMTEST_CONFIG > --ipu-host shortcut\n'
+            f'config = resolve_config_or_exit()\n'
             f'\n'
             f'if __name__ == "__main__":\n'
-            f'    _args = parse_args()\n'
-            f'    if _args.list:\n'
-            f'        for _name in sorted(_CASES):\n'
-            f'            _cls = _CASES[_name]\n'
-            f'            print(f"{{_name}}\\t{{_cls.title or \'\'}}\\t{{_cls.category or \'\'}}")\n'
-            f'    else:\n'
-            f'        _config = resolve_config(_args)\n'
-            f'        raise SystemExit(asyncio.run(run_cases(_CASES, [{name!r}], _config,\n'
-            f'                                      log_dir=_args.log_dir, timeout=_args.timeout,\n'
-            f'                                      report=_args.report)))\n'
+            f'    from swarmtest_utils import parse_args\n'
+            f'    _cli = parse_args()\n'
+            f'    raise SystemExit(asyncio.run(run_cases(CASES, [{name!r}], config,\n'
+            f'                                  log_dir=_cli.log_dir, timeout=_cli.timeout,\n'
+            f'                                  report=_cli.report)))\n'
         )
         (out / f"{name}.py").write_text(script, encoding="utf-8")
 
