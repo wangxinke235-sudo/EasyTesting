@@ -1,6 +1,7 @@
 """Tests for knowledge base, agent diagnosis (rule + LLM loop), and web API."""
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 import threading
@@ -14,20 +15,20 @@ import requests
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from fpga_autotest.agent.diagnose import diagnose_case  # noqa: E402
-from fpga_autotest.agent.llm import LlmClient, LlmConfig  # noqa: E402
-from fpga_autotest.agent.runner import make_agent_runner  # noqa: E402
-from fpga_autotest.agent.store import AgentStore, new_agent_run_id  # noqa: E402
-from fpga_autotest.cases.base import ShellCase  # noqa: E402
-from fpga_autotest.framework.case import (  # noqa: E402
+from swarmtest.agent.diagnose import diagnose_case  # noqa: E402
+from swarmtest.agent.llm import LlmClient, LlmConfig  # noqa: E402
+from swarmtest.agent.runner import make_agent_runner  # noqa: E402
+from swarmtest.agent.store import AgentStore, new_agent_run_id  # noqa: E402
+from swarmtest.cases.base import ShellCase  # noqa: E402
+from swarmtest.framework.case import (  # noqa: E402
     CaseResult, CheckRecorder, StepLogger, TestCase, TestContext,
 )
-from fpga_autotest.framework.config import PlatformConfig, TargetConfig  # noqa: E402
-from fpga_autotest.framework.knowledge import (  # noqa: E402
+from swarmtest.framework.config import PlatformConfig, TargetConfig  # noqa: E402
+from swarmtest.framework.knowledge import (  # noqa: E402
     KnowledgeBase, init_knowledge_dir,
 )
-from fpga_autotest.framework.runtime_env import prepare_sim  # noqa: E402
-from fpga_autotest.web.server import AgentService, _make_handler  # noqa: E402
+from swarmtest.framework.runtime_env import prepare_sim  # noqa: E402
+from swarmtest.web.server import AgentService, _make_handler  # noqa: E402
 
 
 def _local_config() -> PlatformConfig:
@@ -57,10 +58,10 @@ class StatusCase(ShellCase):
         self.check("cur_freq returns lines", len(body) > 0, expected=">0", actual=len(body))
 
 
-from fpga_autotest.agent.diagnose import diagnose_case  # noqa: E402
-from fpga_autotest.agent.llm import LlmClient, LlmConfig  # noqa: E402
-from fpga_autotest.agent.runner import AgentRunner, make_agent_runner  # noqa: E402
-from fpga_autotest.agent.store import AgentStore, new_agent_run_id  # noqa: E402
+from swarmtest.agent.diagnose import diagnose_case  # noqa: E402
+from swarmtest.agent.llm import LlmClient, LlmConfig  # noqa: E402
+from swarmtest.agent.runner import AgentRunner, make_agent_runner  # noqa: E402
+from swarmtest.agent.store import AgentStore, new_agent_run_id  # noqa: E402
 
 
 # ---- knowledge base -------------------------------------------------------
@@ -129,7 +130,7 @@ def _failure_result() -> CaseResult:
 
 
 def test_parse_final_repairs_truncated_llm_json() -> None:
-    from fpga_autotest.agent.diagnose import _parse_final
+    from swarmtest.agent.diagnose import _parse_final
     trunc = ('{"root_cause":"固件缺陷","summary":"old","hypotheses":'
              '[{"cause":"a","evidence":"line1\nline2","sugg')
     d = _parse_final(trunc)
@@ -286,7 +287,7 @@ def web_server(tmp_path: Path):
     cfg = _local_config()
     cfg.sim["port"] = 0
     kb_root = init_knowledge_dir(tmp_path / "kb")
-    from fpga_autotest.framework.project import CaseRegistry
+    from swarmtest.framework.project import CaseRegistry
     reg = CaseRegistry(cases=[StatusCase], by_name={StatusCase.name: StatusCase})
     service = AgentService(cfg, data_dir=tmp_path / "var", knowledge_dir=kb_root, registry=reg)
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), _make_handler(service))
@@ -301,8 +302,8 @@ def web_server(tmp_path: Path):
 
 def test_serve_web_reports_port_in_use_clearly(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
     import socket
-    from fpga_autotest.framework.config import PlatformConfig, TargetConfig
-    from fpga_autotest.web.server import serve_web
+    from swarmtest.framework.config import PlatformConfig, TargetConfig
+    from swarmtest.web.server import serve_web
 
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
@@ -356,7 +357,7 @@ def test_web_api_cases_knowledge_and_run(web_server) -> None:
     runs = s.get(f"{base}/api/agent/runs", timeout=5).json()["runs"]
     assert any(r["run_id"] == run_id for r in runs)
     html = s.get(f"{base}/", timeout=5).text
-    assert "自动化测试工作台" in html
+    assert "SwarmTest 工作台" in html
 
 
 def test_case_logs_endpoint_and_detail(web_server, tmp_path: Path) -> None:
@@ -673,7 +674,7 @@ def test_chat_conversations_history_and_new_command(web_server) -> None:
 def test_environment_store_and_api(web_server, tmp_path: Path) -> None:
     base, service = web_server
     # point the service at an isolated project environment store
-    from fpga_autotest.framework.environment import EnvironmentStore
+    from swarmtest.framework.environment import EnvironmentStore
     project_root = tmp_path / "proj"
     project_root.mkdir()
     service.environment_store = EnvironmentStore(project_root, "demo")
@@ -854,7 +855,7 @@ def test_knowledge_layered_common_and_project(tmp_path: Path) -> None:
 
 
 def test_environment_endpoints_ssh_and_telnet(tmp_path: Path) -> None:
-    from fpga_autotest.framework.environment import EnvironmentStore
+    from swarmtest.framework.environment import EnvironmentStore
     st = EnvironmentStore(tmp_path, "demo")
     env = st.create({
         "name": "ASIC A",
@@ -907,8 +908,8 @@ def test_environment_endpoints_ssh_and_telnet(tmp_path: Path) -> None:
 async def test_ssh_target_runs_command_with_asyncssh_server(tmp_path: Path) -> None:
     """SshTargetMachine talks to an asyncssh shell server with prompt framing."""
     import asyncssh
-    from fpga_autotest.framework.target_machine import create_target
-    from fpga_autotest.framework.config import TargetConfig
+    from swarmtest.framework.target_machine import create_target
+    from swarmtest.framework.config import TargetConfig
 
     async def shell(process):
         process.stdout.write("mock # ")
@@ -956,3 +957,167 @@ async def test_ssh_target_runs_command_with_asyncssh_server(tmp_path: Path) -> N
     finally:
         ssh_srv.close()
         await ssh_srv.wait_closed()
+
+
+def test_case_detail_endpoint_exposes_metadata_and_runs(web_server, tmp_path: Path,
+                                                        monkeypatch: pytest.MonkeyPatch) -> None:
+    base, service = web_server
+    from swarmtest.framework.project import Project
+    proj_root = tmp_path / "proj_detail"
+    (proj_root / "forms").mkdir(parents=True)
+    (proj_root / "forms" / "case_form.json").write_text(json.dumps([
+        {"id": "LOCAL_STATUS", "name": "构造用例", "path": ["能效", "原型验证", "DPM"],
+         "desc": "表单描述", "pre": "上电", "steps": "1、执行 cur_freq\n2、检查输出",
+         "expect": "【check1】输出非空", "level": "P1", "tp": "TP1"},
+    ]), encoding="utf-8")
+    (proj_root / "case_meta.yaml").write_text(
+        "cases:\n  LOCAL_STATUS:\n    description: 用例详细描述\n"
+        "    preconditions: 固件已启动\n"
+        "    steps:\n      - 执行 cur_freq\n      - 校验返回行数\n"
+        "    success_criteria:\n      - cur_freq 返回行数大于 0\n",
+        encoding="utf-8")
+    project = Project(name="demo", root=proj_root)
+    import swarmtest.framework.project as proj_mod
+    monkeypatch.setattr(proj_mod, "load_project", lambda *a, **k: project)
+
+    s = requests.Session()
+    s.trust_env = False
+    detail = s.get(f"{base}/api/cases/LOCAL_STATUS", timeout=5).json()
+    assert detail["case"]["description"] == "用例详细描述"
+    assert detail["case"]["preconditions"] == "固件已启动"
+    assert detail["case"]["steps_meta"] == ["执行 cur_freq", "校验返回行数"]
+    assert detail["case"]["success_criteria"] == ["cur_freq 返回行数大于 0"]
+    assert detail["form"]["id"] == "LOCAL_STATUS"
+    assert detail["form"]["expect"].startswith("【check1】")
+    assert detail["case"]["source"]["file"].endswith(".py")
+    assert s.get(f"{base}/api/cases/NOPE_CASE", timeout=5).status_code == 404
+
+    # run the case, then detail endpoint lists it under recent_runs
+    resp = s.post(f"{base}/api/agent/run", json={"cases": ["LOCAL_STATUS"], "sim": True}, timeout=5)
+    run_id = resp.json()["run_id"]
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        run = s.get(f"{base}/api/agent/runs/{run_id}", timeout=5).json()["run"]
+        if run.get("finished_at"):
+            break
+        time.sleep(0.2)
+    assert run["verdict"] == "pass"
+    detail2 = s.get(f"{base}/api/cases/LOCAL_STATUS", timeout=5).json()
+    assert detail2["recent_runs"], "recent runs missing after execution"
+    latest = detail2["recent_runs"][0]
+    assert latest["run_id"] == run_id
+    assert latest["status"] == "passed"
+    assert latest["checks_passed"] >= 1 and latest["checks_total"] >= 1
+
+
+def test_project_settings_api_and_legacy_migration(tmp_path: Path,
+                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    from swarmtest.framework.environment import EnvironmentStore
+    import swarmtest.framework.project as proj_mod
+    proj_root = tmp_path / "proj_settings"
+    proj_root.mkdir()
+    (proj_root / "config.json").write_text(json.dumps({
+        "firmware": {"defconfig": "orig_defconfig", "repo_dir": "../fw"},
+        "run_policy": {"timeout_s": 0, "retries": 0, "auto_diagnose": True, "tags": []},
+    }), encoding="utf-8")
+    project = proj_mod.Project(name="demo", root=proj_root)
+    monkeypatch.setattr(proj_mod, "load_project", lambda *a, **k: project)
+
+    cfg = _local_config()
+    kb_root = init_knowledge_dir(tmp_path / "kb")
+    from swarmtest.framework.project import CaseRegistry
+    reg = CaseRegistry(cases=[StatusCase], by_name={StatusCase.name: StatusCase})
+    service = AgentService(cfg, data_dir=tmp_path / "var", knowledge_dir=kb_root, registry=reg)
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _make_handler(service))
+    port = httpd.server_address[1]
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{port}"
+    s = requests.Session()
+    s.trust_env = False
+    try:
+        st = s.get(f"{base}/api/project/settings", timeout=5).json()
+        assert st["project"] == "demo"
+        assert st["firmware"]["defconfig"] == "orig_defconfig"
+        assert st["run_policy"]["retries"] == 0
+
+        saved = s.put(f"{base}/api/project/settings", timeout=5, json={
+            "firmware": {"defconfig": "new_defconfig", "skip_build": True},
+            "run_policy": {"timeout_s": 45, "retries": 2, "auto_diagnose": False,
+                           "tags": ["smoke", "dpm"]},
+        }).json()
+        assert saved["firmware"]["defconfig"] == "new_defconfig"
+        assert saved["firmware"]["repo_dir"] == "../fw"  # untouched field preserved
+        assert saved["run_policy"] == {"timeout_s": 45, "retries": 2,
+                                       "auto_diagnose": False, "tags": ["smoke", "dpm"]}
+        # persisted in project config.json and live service config
+        on_disk = json.loads((proj_root / "config.json").read_text(encoding="utf-8"))
+        assert on_disk["firmware"]["defconfig"] == "new_defconfig"
+        assert on_disk["run_policy"]["retries"] == 2
+        assert service.config.run_policy["timeout_s"] == 45
+
+        # environments no longer own firmware/run_policy
+        store = EnvironmentStore(proj_root, "demo")
+        env = store.create({
+            "name": "E1",
+            "endpoints": [{"id": "ipu", "role": "ipu", "host": "127.0.0.1", "port": 2323,
+                           "prompt": "Huawei LiteOS #"}],
+        })
+        d = env.to_dict()
+        assert "firmware" not in d and "run_policy" not in d
+        # legacy environment files with firmware/run_policy migrate into config.json
+        legacy = {"id": "old", "name": "old", "project": "demo",
+                  "endpoints": [{"id": "ipu", "role": "ipu", "host": "1.2.3.4", "port": 2323}],
+                  "firmware": {"artifact_name": "legacy.bin"},
+                  "run_policy": {"timeout_s": 7, "retries": 3, "auto_diagnose": True, "tags": ["x"]}}
+        (proj_root / "environments" / "old.json").write_text(json.dumps(legacy), encoding="utf-8")
+        store.migrate_legacy_fields()
+        raw = json.loads((proj_root / "environments" / "old.json").read_text(encoding="utf-8"))
+        assert "firmware" not in raw and "run_policy" not in raw
+        migrated = json.loads((proj_root / "config.json").read_text(encoding="utf-8"))
+        assert migrated["firmware"]["artifact_name"] == "legacy.bin"
+        assert migrated["firmware"]["defconfig"] == "new_defconfig"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        service.store.close()
+
+
+@pytest.mark.asyncio
+async def test_engine_applies_project_run_policy(tmp_path: Path) -> None:
+    from swarmtest.framework.engine import TestEngine
+
+    class SlowCase(TestCase):
+        name = "SLOW_POLICY"
+        title = "slow"
+        timeout = 30
+
+        async def run(self) -> None:
+            await asyncio.sleep(2)
+            self.ctx.checks.record("never reached", True)
+
+    cfg = _local_config()
+    cfg.run_policy = {"timeout_s": 0.2, "retries": 0, "auto_diagnose": True, "tags": []}
+    engine = TestEngine(cfg, tmp_path / "runs")
+    try:
+        res = await engine.run_case(SlowCase)
+        assert res.status == "timeout"
+        assert "0.2s" in (res.error or "")
+    finally:
+        engine.close()
+
+    class FlakyCase(TestCase):
+        name = "FLAKY_POLICY"
+        title = "flaky"
+        timeout = 5
+
+        async def run(self) -> None:
+            self.ctx.checks.record("fail", False, expected=1, actual=0)
+
+    cfg2 = _local_config()
+    cfg2.run_policy = {"timeout_s": 0, "retries": 2, "auto_diagnose": True, "tags": []}
+    engine2 = TestEngine(cfg2, tmp_path / "runs2")
+    try:
+        res2 = await engine2.run_case(FlakyCase)
+        assert res2.attempts == 3 and res2.status == "failed"
+    finally:
+        engine2.close()

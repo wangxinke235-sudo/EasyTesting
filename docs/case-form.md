@@ -5,10 +5,10 @@
 ## 命令
 
 ```bash
-uv run autotest form workspace/projects/<project>/forms/case_form_sample.md --list
-uv run autotest form workspace/projects/<project>/forms/case_form_sample.md \
+uv run swarmtest form workspace/projects/<project>/forms/case_form_sample.md --list
+uv run swarmtest form workspace/projects/<project>/forms/case_form_sample.md \
     --doc 模块说明.md --plan-out plan.md          # 生成 Markdown 验证方案
-uv run autotest run --sim --form workspace/projects/<project>/forms/case_form_sample.md
+uv run swarmtest run --sim --form workspace/projects/<project>/forms/case_form_sample.md
 ```
 
 `form` 子命令参数：

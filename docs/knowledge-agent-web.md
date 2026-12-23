@@ -8,10 +8,10 @@
 项目工作区 `workspace/projects/<project>/knowledge/`（`workspace/` 已在 `.gitignore` 中排除）。
 
 ```bash
-uv run autotest project init <project>     # 创建项目工作区（含 knowledge/ 骨架）
-uv run autotest knowledge show             # 查看当前项目知识库
-uv run autotest knowledge search DPM       # 检索当前项目知识库
-uv run autotest knowledge resolve 'BASE_REG[0]+0x3300'
+uv run swarmtest project init <project>     # 创建项目工作区（含 knowledge/ 骨架）
+uv run swarmtest knowledge show             # 查看当前项目知识库
+uv run swarmtest knowledge search DPM       # 检索当前项目知识库
+uv run swarmtest knowledge resolve 'BASE_REG[0]+0x3300'
 ```
 
 目录结构：
@@ -37,10 +37,10 @@ workspace/projects/<project>/knowledge/
 ## 2. Agent 执行与失败定位
 
 ```bash
-uv run autotest agent run --sim
-uv run autotest agent run --sim --cases CASE_A CASE_B
-uv run autotest agent runs
-uv run autotest agent show [RUN_ID]
+uv run swarmtest agent run --sim
+uv run swarmtest agent run --sim --cases CASE_A CASE_B
+uv run swarmtest agent runs
+uv run swarmtest agent show [RUN_ID]
 ```
 
 流程：
@@ -67,7 +67,7 @@ AI 接入点（`agent/llm.py` 为统一 OpenAI 兼容客户端）：
 
 配置 `base_url / model / api_key` 有两种方式：
 
-1. **Web 对话框（推荐，即时生效）**：打开 `uv run autotest web`，右侧“对话指令”栏顶部点击 **“AI 设置”** 按钮，
+1. **Web 对话框（推荐，即时生效）**：打开 `uv run swarmtest web`，右侧“对话指令”栏顶部点击 **“AI 设置”** 按钮，
    填写 Base URL（如 `http://127.0.0.1:8000/v1`）、Model、API Key、Temperature、Timeout 并保存。
    配置写入 `var/web/agent.db`（或 `--data-dir` 下的 `agent.db`）的 `settings` 表，覆盖项目 `config.json` 的 `llm`；
    保存后“AI 未配置”徽标变为“AI 已启用”，对话与失败诊断均使用该模型，无需重启。
@@ -103,7 +103,7 @@ curl -s -X POST http://127.0.0.1:8080/api/settings/llm -H 'Content-Type: applica
 ## 3. Web 工作台
 
 ```bash
-uv run autotest web --port 8080 --knowledge workspace/projects/<project>/knowledge
+uv run swarmtest web --port 8080 --knowledge workspace/projects/<project>/knowledge
 # 浏览器打开 http://127.0.0.1:8080
 ```
 

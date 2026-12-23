@@ -1,0 +1,410 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Play, RefreshCw, Search, Square, CheckSquare, ListChecks, BookOpen, History, Server, Settings } from "lucide-react";
+import { api } from "./api";
+import { Badge, Btn, Panel, SectionTitle } from "./ui";
+import ChatPanel from "./components/ChatPanel";
+import CaseDetail from "./components/CaseDetail";
+import KnowledgeView from "./components/KnowledgeView";
+import PlatformView from "./components/PlatformView";
+import CaseTree from "./components/CaseTree";
+import CaseDetailPage from "./components/CaseDetailPage";
+import ProjectView from "./components/ProjectView";
+import SettingsModal from "./components/SettingsModal";
+
+export default function App() {
+  const [health, setHealth] = useState(null);
+  const [kbSummary, setKbSummary] = useState(null);
+  const [cases, setCases] = useState([]);
+  const [runs, setRuns] = useState([]);
+  const [currentRunId, setCurrentRunId] = useState(null);
+  const [runData, setRunData] = useState(null);
+  const [events, setEvents] = useState([]);
+  const [selectedCase, setSelectedCase] = useState(null);
+  const [selectedCases, setSelectedCases] = useState(new Set());
+  const [sim, setSim] = useState(true);
+  const [view, setView] = useState("runs");
+  const [kbQuery, setKbQuery] = useState("");
+  const [kbHits, setKbHits] = useState([]);
+  const [llmStatus, setLlmStatus] = useState(null);
+  const [environments, setEnvironments] = useState([]);
+  const [activeEnvId, setActiveEnvId] = useState(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [caseDetailName, setCaseDetailName] = useState(null);
+  const esRef = useRef(null);
+  const kbTimer = useRef(null);
+
+  const loadMeta = useCallback(async () => {
+    try { setHealth(await api("/api/health")); } catch {}
+    try { setKbSummary((await api("/api/knowledge/summary")).knowledge || null); } catch {}
+    try { setCases(await api("/api/cases")); } catch {}
+    try { setLlmStatus((await api("/api/settings/llm")).llm || null); } catch {}
+    try {
+      const envRes = await api("/api/environments");
+      setEnvironments(envRes.environments || []);
+      setActiveEnvId(envRes.active_id || null);
+    } catch {}
+  }, []);
+
+  const loadRuns = useCallback(async () => {
+    try { setRuns((await api("/api/agent/runs")).runs || []); } catch {}
+  }, []);
+
+  const closeStream = useCallback(() => {
+    if (esRef.current) { esRef.current.close(); esRef.current = null; }
+  }, []);
+
+  const openRun = useCallback(async (runId, focusCase = null) => {
+    closeStream();
+    setCurrentRunId(runId);
+    setSelectedCase(focusCase || null);
+    setCaseDetailName(null);
+    setView("runs");
+    const data = await api(`/api/agent/runs/${encodeURIComponent(runId)}`);
+    setRunData(data);
+    setEvents((data.events || []).slice().sort((a, b) => a.seq - b.seq));
+    if (!data.run.finished_at) {
+      const es = new EventSource(`/api/agent/runs/${encodeURIComponent(runId)}/stream`);
+      es.addEventListener("agent", (e) => {
+        try {
+          const ev = JSON.parse(e.data);
+          setEvents(prev => prev.some(x => x.seq === ev.seq) ? prev : [...prev, ev].sort((a, b) => a.seq - b.seq));
+        } catch {}
+      });
+      es.addEventListener("done", async () => {
+        closeStream();
+        try {
+          const fresh = await api(`/api/agent/runs/${encodeURIComponent(runId)}`);
+          setRunData(fresh);
+          setEvents((fresh.events || []).slice().sort((a, b) => a.seq - b.seq));
+          loadRuns();
+        } catch {}
+      });
+      esRef.current = es;
+    }
+    loadRuns();
+  }, [closeStream, loadRuns]);
+
+  useEffect(() => {
+    loadMeta();
+    loadRuns();
+    return () => closeStream();
+  }, [loadMeta, loadRuns, closeStream]);
+
+  // Live refresh of case details while a run is active
+  useEffect(() => {
+    if (!currentRunId || !runData || runData.run.finished_at) return;
+    const t = setInterval(async () => {
+      try {
+        const fresh = await api(`/api/agent/runs/${encodeURIComponent(currentRunId)}`);
+        setRunData(fresh);
+        setEvents((fresh.events || []).slice().sort((a, b) => a.seq - b.seq));
+        if (fresh.run.finished_at) {
+          closeStream();
+          loadRuns();
+        }
+      } catch {}
+    }, 1500);
+    return () => clearInterval(t);
+  }, [currentRunId, runData, closeStream, loadRuns]);
+
+  useEffect(() => {
+    // refresh run list periodically when idle
+    const t = setInterval(() => { if (!esRef.current) loadRuns(); }, 5000);
+    return () => clearInterval(t);
+  }, [loadRuns]);
+
+  useEffect(() => {
+    clearTimeout(kbTimer.current);
+    kbTimer.current = setTimeout(async () => {
+      const q = kbQuery.trim();
+      if (!q) { setKbHits([]); return; }
+      try { setKbHits((await api(`/api/knowledge/search?q=${encodeURIComponent(q)}`)).hits || []); }
+      catch {}
+    }, 250);
+  }, [kbQuery]);
+
+  async function startRun(names) {
+    if (runData && !runData.run.finished_at) { alert("当前运行尚未结束"); return; }
+    const activeEnv = environments.find(e => e.id === activeEnvId);
+    const body = {};
+    if (activeEnv) {
+      body.environment_id = activeEnv.id;
+    } else {
+      body.sim = sim;
+    }
+    if (names && names.length) body.cases = names;
+    try {
+      const res = await api("/api/agent/run", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      setView("runs");
+      await loadRuns();
+      await openRun(res.run_id);
+    } catch (e) { alert("启动失败：" + e.message); }
+  }
+
+  async function cancelRun() {
+    if (!currentRunId) return;
+    try { await api(`/api/agent/runs/${encodeURIComponent(currentRunId)}/cancel`, { method: "POST" }); } catch {}
+  }
+
+  const run = runData?.run;
+  const runCases = runData?.cases || [];
+  const total = run?.meta?.cases?.length ?? runCases.length;
+  const done = runCases.filter(c => c.status && !["running", "pending"].includes(c.status)).length;
+  const passed = runCases.filter(c => c.status === "passed").length;
+  const failed = runCases.filter(c => c.status && !["passed", "running", "pending", "error"].includes(c.status)).length
+    + runCases.filter(c => c.status === "error").length;
+  const pct = total ? Math.round(done / total * 100) : 0;
+
+  // Keep selected case object synced with fresh runData
+  const activeCase = useMemo(
+    () => runCases.find(c => c.case_name === selectedCase) || null,
+    [runCases, selectedCase]);
+
+  return (
+    <div className="grid h-full grid-cols-[260px_1fr_360px] grid-rows-[48px_1fr]">
+      {/* Top bar */}
+      <header className="col-span-3 flex items-center gap-3 border-b border-[var(--border)] bg-white px-4">
+        <div className="flex items-center gap-2">
+          <div className="flex h-6 w-6 items-center justify-center rounded-md bg-[var(--accent)] text-white">
+            <ListChecks size={14} />
+          </div>
+          <h1 className="text-[14px] font-semibold tracking-tight">SwarmTest 工作台</h1>
+        </div>
+        {activeEnvId && environments.length > 0 && (
+          <Badge tone="accent" dot title="当前测试环境">
+            {environments.find(e => e.id === activeEnvId)?.name || activeEnvId}
+          </Badge>
+        )}
+        {health?.dut_id && <Badge tone="neutral">{health.dut_id}</Badge>}
+        <div className="flex-1" />
+        {run && (
+          <div className="flex items-center gap-2 text-[12px] text-gray-500">
+            <span className="inline-flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />通过 {passed}</span>
+            <span className="inline-flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full bg-red-500" />失败 {failed}</span>
+          </div>
+        )}
+        <span className="text-[12px] text-gray-400">
+          {kbSummary ? `知识库：${kbSummary.project} · 地址 ${kbSummary.addresses} · 寄存器 ${kbSummary.registers} · 文档 ${kbSummary.docs.length}` : "知识库：未配置"}
+        </span>
+      </header>
+
+      {/* Left sidebar */}
+      <aside className="flex min-h-0 flex-col overflow-hidden border-r border-[var(--border)] bg-white p-3">
+        <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mb-2 flex items-center gap-1 rounded-lg bg-gray-100 p-1">
+          {[
+            ["runs", "运行", History],
+            ["kb", "知识库", BookOpen],
+            ["platform", "平台", Server],
+            ["project", "项目", Settings],
+          ].map(([id, label, Icon]) => (
+            <button key={id} onClick={() => setView(id)}
+              className={`flex flex-1 items-center justify-center gap-1 rounded-md px-1.5 py-1 text-[12px] font-medium ${
+                view === id ? "bg-white text-[var(--accent)] shadow-sm" : "text-gray-500"}`}>
+              <Icon size={13} /> {label}
+            </button>
+          ))}
+        </div>
+
+        <SectionTitle right={<button onClick={loadRuns} className="text-gray-400 hover:text-[var(--accent)]" title="刷新"><RefreshCw size={12} /></button>}>
+          运行记录
+        </SectionTitle>
+        <div className="mb-4 space-y-1.5">
+          {runs.length === 0 && <div className="text-[12px] text-gray-400">暂无运行记录</div>}
+          {runs.map(r => (
+            <button key={r.run_id} onClick={() => openRun(r.run_id)}
+              className={`block w-full rounded-lg border px-2.5 py-2 text-left transition-colors ${
+                currentRunId === r.run_id ? "border-[var(--accent)] bg-[var(--accent-soft)]" : "border-[var(--border)] bg-white hover:border-red-300"}`}>
+              <div className="mono truncate text-[11px] text-gray-500">{r.run_id}</div>
+              <div className="mt-1 flex items-center gap-1.5">
+                <Badge tone={r.status} dot>{r.status}</Badge>
+                {r.verdict && <Badge tone={r.verdict === "pass" ? "pass" : "fail"}>{r.verdict}</Badge>}
+              </div>
+              <div className="mono mt-1 text-[10px] text-gray-400">{r.started_at || ""}</div>
+            </button>
+          ))}
+        </div>
+
+        <SectionTitle>用例与执行</SectionTitle>
+        {activeEnvId ? (
+          <div className="mb-2 truncate text-[11px] text-gray-500" title="运行将使用当前环境配置">
+            环境：<strong className="text-gray-700">{environments.find(e => e.id === activeEnvId)?.name || activeEnvId}</strong>
+          </div>
+        ) : (
+          <label className="mb-2 flex items-center gap-1.5 text-[12px] text-gray-600">
+            <input type="checkbox" checked={sim} onChange={(e) => setSim(e.target.checked)} /> 模拟器
+          </label>
+        )}
+        <div className="mb-4 min-h-[260px] flex-1">
+          <CaseTree
+            cases={cases}
+            selected={selectedCases}
+            setSelected={setSelectedCases}
+            disabledRun={!!(runData && !runData.run.finished_at)}
+            onRunSelected={(names) => startRun(names)}
+            onOpenCase={(name) => { setCaseDetailName(name); setView("runs"); }}
+          />
+        </div>
+        <div className="mb-4 flex gap-1.5">
+          <Btn onClick={() => startRun(null)} className="flex-1">全部用例</Btn>
+        </div>
+
+        <SectionTitle>知识库检索</SectionTitle>
+        <div className="relative">
+          <Search size={13} className="absolute left-2.5 top-2.5 text-gray-400" />
+          <input value={kbQuery} onChange={(e) => setKbQuery(e.target.value)}
+            placeholder="寄存器 / 地址 / 模块名"
+            className="w-full rounded-md border border-[var(--border)] py-1.5 pl-8 pr-2.5 text-[12px] outline-none focus:border-[var(--accent)]" />
+        </div>
+        <div className="mt-2 space-y-1">
+          {kbHits.map((h, i) => (
+            <div key={i} className="rounded-md border border-[var(--border)] px-2 py-1.5 text-[11px]">
+              <span className="mono mr-1.5 text-[var(--accent)]">{h.kind || ""}</span>
+              <span className="mono">{h.name || h.snippet || ""}</span>
+              {h.base && <div className="mono mt-0.5 text-gray-400">base={h.base}{h.offset ? ` offset=${h.offset}` : ""}</div>}
+            </div>
+          ))}
+        </div>
+        </div>
+      </aside>
+
+      {/* Main canvas */}
+      <main className={`min-h-0 bg-[#fbfafa] p-4 ${view === "kb" || (view === "runs" && caseDetailName) ? "flex flex-col overflow-hidden" : "overflow-y-auto"}`}>
+        {view === "platform" ? (
+          <PlatformView onActiveChange={() => loadMeta()} />
+        ) : view === "project" ? (
+          <ProjectView />
+        ) : view === "kb" ? <KnowledgeView /> : caseDetailName ? (
+          <CaseDetailPage
+            caseName={caseDetailName}
+            onBack={() => setCaseDetailName(null)}
+            onRunCase={async (name) => { await startRun([name]); }}
+            onOpenRun={(runId, focusCase) => openRun(runId, focusCase)}
+          />
+        ) : (
+          <>
+            {!run && (
+              <Panel className="p-5 text-center text-[13px] text-gray-400">
+                从左侧选择一次运行，或启动新运行。
+              </Panel>
+            )}
+            {run && (
+              <>
+                <Panel className="mb-3 p-4">
+                  <div className="mb-3 flex items-center gap-2">
+                    <Badge tone={run.status} dot>{run.status}</Badge>
+                    {run.verdict && <Badge tone={run.verdict}>{run.verdict}</Badge>}
+                    <span className="mono text-[12px] text-gray-500">{run.run_id}</span>
+                    <div className="flex-1" />
+                    {!run.finished_at && <Btn onClick={cancelRun}><Square size={12} /> 取消运行</Btn>}
+                  </div>
+                  <div className="grid grid-cols-[96px_1fr] gap-x-3 gap-y-1 text-[13px]">
+                    <div className="text-gray-400">开始时间</div><div className="mono text-[12px]">{run.started_at || ""}</div>
+                    <div className="text-gray-400">结束时间</div><div className="mono text-[12px]">{run.finished_at || "进行中…"}</div>
+                    <div className="text-gray-400">进度</div>
+                    <div>{done}/{total}（通过 {passed}，失败 {failed}） <span className="text-gray-400">{pct}%</span></div>
+                    <div className="text-gray-400">设备</div><div>{run.meta?.dut_id || "-"}</div>
+                    <div className="text-gray-400">知识库</div>
+                    <div>{run.meta?.knowledge ? `${run.meta.knowledge.project}（${run.meta.knowledge.addresses} 地址 / ${run.meta.knowledge.registers} 寄存器）` : "未配置"}</div>
+                    <div className="text-gray-400">AI 诊断</div>
+                    <div>{run.meta?.llm ? `${run.meta.llm.model}（${run.meta.llm.tool_loop ? "工具循环" : "单次推理"}）` : "未启用（规则 + 探针）"}</div>
+                    {run.meta?.faults && (
+                      <>
+                        <div className="text-gray-400">故障注入</div>
+                        <div className="mono text-[12px]">{run.meta.faults.map(f => `${f.kind} ${f.offset || ""}${f.bit !== undefined ? " bit" + f.bit : ""}`).join("; ")}</div>
+                      </>
+                    )}
+                  </div>
+                  <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-gray-100">
+                    <div className={`h-full rounded-full transition-all ${failed ? "bg-[var(--err)]" : "bg-[var(--accent)]"}`}
+                         style={{ width: `${pct}%` }} />
+                  </div>
+                </Panel>
+
+                {run.final_analysis && (
+                  <Panel className="mb-3 border-l-4 border-l-[var(--accent)] p-4">
+                    <SectionTitle>最终分析</SectionTitle>
+                    <pre className="mono whitespace-pre-wrap break-words text-[12px] leading-5">{run.final_analysis}</pre>
+                  </Panel>
+                )}
+
+                {runCases.length > 0 && (
+                  <Panel className="mb-3 overflow-hidden">
+                    <div className="grid grid-cols-[28px_1fr_90px_70px_70px] gap-2 border-b border-[var(--border)] bg-gray-50 px-3 py-1.5 text-[11px] font-medium text-gray-400">
+                      <div>#</div><div>用例</div><div>状态</div><div>耗时</div><div>检查点</div>
+                    </div>
+                    {runCases.map((c, i) => {
+                      const ck = c.checks || {};
+                      return (
+                        <button key={c.case_name}
+                          onClick={() => setSelectedCase(c.case_name)}
+                          className={`grid w-full grid-cols-[28px_1fr_90px_70px_70px] items-center gap-2 border-b border-[var(--border)] px-3 py-2 text-left text-[12px] last:border-0 ${
+                            selectedCase === c.case_name ? "bg-[var(--accent-soft)]" : "hover:bg-gray-50"}`}>
+                          <div className="mono text-gray-400">{i + 1}</div>
+                          <div className="min-w-0">
+                            <div className="mono truncate font-medium">{c.case_name}</div>
+                            <div className="truncate text-[11px] text-gray-400">{c.diagnosis?.summary || ""}</div>
+                          </div>
+                          <div><Badge tone={c.status} dot>{c.status}</Badge></div>
+                          <div className="mono text-gray-500">{c.duration_s != null ? `${Number(c.duration_s).toFixed(2)}s` : "-"}</div>
+                          <div className="mono text-gray-500">{ck.passed ?? 0}/{ck.total ?? 0}</div>
+                        </button>
+                      );
+                    })}
+                  </Panel>
+                )}
+
+                {activeCase && <CaseDetail run={run} caseData={activeCase} />}
+
+                {events.length > 0 && (
+                  <Panel className="p-4">
+                    <SectionTitle>执行与定位时间线</SectionTitle>
+                    <div className="relative ml-1 border-l border-[var(--border)] pl-4">
+                      {events.map(ev => {
+                        const bad = ["case_fail", "case_error", "diagnosis_result"].includes(ev.kind);
+                        const good = ["case_pass", "run_finish"].includes(ev.kind);
+                        const accent = ["llm", "tool_call", "probe", "diagnosis_start"].includes(ev.kind);
+                        return (
+                          <div key={ev.seq} className="relative pb-3 last:pb-0">
+                            <span className={`absolute -left-[21px] top-1.5 h-2 w-2 rounded-full ring-2 ring-white ${
+                              bad ? "bg-[var(--err)]" : good ? "bg-emerald-500" : accent ? "bg-[var(--accent)]" : "bg-gray-300"}`} />
+                            <div className="flex items-baseline gap-2 text-[13px]">
+                              <span className="mono text-[10px] text-gray-400">#{ev.seq} {String(ev.ts || "").slice(11, 19)}</span>
+                              <span className="font-medium">{ev.title || ""}</span>
+                            </div>
+                            {ev.detail && (
+                              <div className="mono mt-0.5 whitespace-pre-wrap break-words text-[11px] leading-5 text-gray-500">
+                                {String(ev.detail).slice(0, 1500)}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </Panel>
+                )}
+              </>
+            )}
+          </>
+        )}
+      </main>
+
+      {/* Right chat panel */}
+      <ChatPanel
+        llmStatus={llmStatus}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onRunStarted={async (runId) => { await loadRuns(); await openRun(runId); }}
+      />
+
+      <SettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        llmStatus={llmStatus}
+        onSaved={async () => { try { setLlmStatus((await api("/api/settings/llm")).llm || null); } catch {} }}
+      />
+    </div>
+  );
+}

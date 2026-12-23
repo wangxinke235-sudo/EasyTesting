@@ -10,10 +10,10 @@
 
 ## 编写新用例
 
-继承 `fpga_autotest.cases.base.ShellCase`（旧别名 `IpuCase` 仍可用）：
+继承 `swarmtest.cases.base.ShellCase`（旧别名 `IpuCase` 仍可用）：
 
 ```python
-from fpga_autotest.cases.base import ShellCase
+from swarmtest.cases.base import ShellCase
 
 class MyCase(ShellCase):
     name = "MY_CASE_001"

@@ -1,4 +1,4 @@
-# 固件自动化测试平台
+# SwarmTest — 固件自动化测试平台
 
 通用的固件自动化测试框架，覆盖：固件构建 → 烧写/回读 → 环境复位 → 用例执行 →
 寄存器/日志回读 → 评测评分 → Agent 失败定位 → 报告与 Web 工作台。
@@ -10,7 +10,9 @@
 workspace/
 ├── project.yaml                 # active: <project>
 └── projects/<name>/
-    ├── config.json              # 目标机、固件、LLM 端点配置
+    ├── config.json              # 目标机、项目级固件与运行策略、LLM 端点配置
+    ├── case_meta.yaml           # 用例详情元数据（描述/步骤/成功判定依据）
+    ├── environments/            # 多测试环境（DUT/端口/模拟器/可选 AI）
     ├── cases/*.py               # 用例定义（TestCase 子类）
     ├── knowledge/               # 地址映射、寄存器、测试点、模块文档
     ├── forms/                   # 用例表单
@@ -35,9 +37,9 @@ workspace/
 ## 目录结构
 
 ```
-fpga_autotest/
+swarmtest/
 ├── docs/                         # 文档（见上表）
-├── fpga_autotest/
+├── swarmtest/
 │   ├── cli.py                    # 入口：run / form / eval / knowledge / agent / sim / build / list / web
 │   ├── framework/                # 执行层
 │   │   ├── target_machine.py     # Telnet 目标机（提示符分帧、命令分块发送、日志）
@@ -65,22 +67,22 @@ fpga_autotest/
 项目使用 `uv` 管理依赖与虚拟环境（`pyproject.toml` + `uv.lock`）。
 
 ```bash
-cd fpga_autotest
+cd <repo>
 uv sync
-uv run autotest list                    # 列出用例
-uv run autotest run --sim               # 模拟器上跑全部用例
-uv run autotest run --sim --cases CASE_A CASE_B
-uv run autotest run --sim --tag dfs     # 按标签筛选
-uv run autotest sim --port 2323         # 单独启动模拟器
-uv run autotest build                   # 构建固件（配置指定 defconfig）
-uv run autotest eval run workspace/projects/<project>/evals/smoke_suite.py --sim  # 评测套件
-uv run autotest knowledge show       # 查看当前项目知识库
-uv run autotest agent run --sim      # Agent 执行+定位（默认读取当前项目知识库）
-uv run autotest web --port 8080         # Web 工作台
+uv run swarmtest list                    # 列出用例
+uv run swarmtest run --sim               # 模拟器上跑全部用例
+uv run swarmtest run --sim --cases CASE_A CASE_B
+uv run swarmtest run --sim --tag dfs     # 按标签筛选
+uv run swarmtest sim --port 2323         # 单独启动模拟器
+uv run swarmtest build                   # 构建固件（配置指定 defconfig）
+uv run swarmtest eval run workspace/projects/<project>/evals/smoke_suite.py --sim  # 评测套件
+uv run swarmtest knowledge show       # 查看当前项目知识库
+uv run swarmtest agent run --sim      # Agent 执行+定位（默认读取当前项目知识库）
+uv run swarmtest web --port 8080         # Web 工作台
 uv run pytest -q                             # 框架回归
 ```
 
-也可直接进入环境：`source .venv/bin/activate` 后使用 `autotest` 命令。
+也可直接进入环境：`source .venv/bin/activate` 后使用 `swarmtest` 命令。
 
 运行产物位于 `runs/<run_id>/`：`run.log`、`report.json`、`report.md`、
 `<case>/result.json`、`<case>/targets/*.log`。
