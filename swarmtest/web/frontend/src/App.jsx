@@ -40,6 +40,20 @@ export default function App() {
   const [runDialogNames, setRunDialogNames] = useState(null);
   const [starting, setStarting] = useState(false);
   const kbTimer = useRef(null);
+  const [sidebarSections, setSidebarSections] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("st_sidebar_sections") || "{}");
+      return { runs: !!saved.runs, cases: !!saved.cases, kb: !!saved.kb };
+    } catch { return { runs: false, cases: false, kb: false }; }
+  });
+  const [showAllRuns, setShowAllRuns] = useState(false);
+  const toggleSidebarSection = useCallback((key) => {
+    setSidebarSections(prev => {
+      const next = { ...prev, [key]: !prev[key] };
+      try { localStorage.setItem("st_sidebar_sections", JSON.stringify(next)); } catch {}
+      return next;
+    });
+  }, []);
 
   const exportCases = useCallback(async (format, names) => {
     const qs = names && names.length ? `?cases=${encodeURIComponent(names.join(","))}` : "";
@@ -297,28 +311,42 @@ export default function App() {
           ))}
         </div>
 
-        <SectionTitle right={<button onClick={loadRuns} className="text-gray-400 hover:text-[var(--accent)]" title="刷新"><RefreshCw size={12} /></button>}>
+        <SectionTitle collapsible collapsed={sidebarSections.runs} onToggle={() => toggleSidebarSection("runs")}
+          count={runs.length}
+          right={<button onClick={loadRuns} className="text-gray-400 hover:text-[var(--accent)]" title="刷新"><RefreshCw size={12} /></button>}>
           运行记录
         </SectionTitle>
-        <div className="mb-4 space-y-1.5">
-          {runs.length === 0 && <div className="text-[12px] text-gray-400">暂无运行记录</div>}
-          {runs.map(r => (
-            <button key={r.run_id} onClick={() => openRun(r.run_id)}
-              className={`block w-full rounded-lg border px-2.5 py-2 text-left transition-colors ${
-                currentRunId === r.run_id ? "border-[var(--accent)] bg-[var(--accent-soft)]" : "border-[var(--border)] bg-white hover:border-red-300"}`}>
-              <div className="mono truncate text-[11px] text-gray-500">{r.run_id}</div>
-              <div className="mt-1 flex items-center gap-1.5">
-                <Badge tone={r.status} dot>{r.status}</Badge>
-                {r.verdict && <Badge tone={r.verdict === "pass" ? "pass" : "fail"}>{r.verdict}</Badge>}
-              </div>
-              <div className="mono mt-1 text-[10px] text-gray-400">{r.started_at || ""}</div>
-            </button>
-          ))}
-        </div>
+        {!sidebarSections.runs && (
+          <div className="mb-4 space-y-1.5">
+            {runs.length === 0 && <div className="text-[12px] text-gray-400">暂无运行记录</div>}
+            {(showAllRuns ? runs : runs.slice(0, 6)).map(r => (
+              <button key={r.run_id} onClick={() => openRun(r.run_id)}
+                className={`block w-full rounded-lg border px-2.5 py-2 text-left transition-colors ${
+                  currentRunId === r.run_id ? "border-[var(--accent)] bg-[var(--accent-soft)]" : "border-[var(--border)] bg-white hover:border-red-300"}`}>
+                <div className="mono truncate text-[11px] text-gray-500">{r.run_id}</div>
+                <div className="mt-1 flex items-center gap-1.5">
+                  <Badge tone={r.status} dot>{r.status}</Badge>
+                  {r.verdict && <Badge tone={r.verdict === "pass" ? "pass" : "fail"}>{r.verdict}</Badge>}
+                </div>
+                <div className="mono mt-1 text-[10px] text-gray-400">{r.started_at || ""}</div>
+              </button>
+            ))}
+            {runs.length > 6 && (
+              <button onClick={() => setShowAllRuns(v => !v)}
+                className="w-full rounded-md border border-dashed border-[var(--border)] px-2 py-1 text-[11px] text-gray-500 hover:text-[var(--accent)]">
+                {showAllRuns ? "收起，仅显示最近 6 条" : `显示全部 ${runs.length} 条`}
+              </button>
+            )}
+          </div>
+        )}
 
-        <SectionTitle right={exportMsg ? <span className={`text-[11px] ${exportMsg.startsWith("导出失败") ? "text-red-500" : "text-[var(--accent)]"}`}>{exportMsg}</span> : null}>
+        <SectionTitle collapsible collapsed={sidebarSections.cases} onToggle={() => toggleSidebarSection("cases")}
+          count={cases.length}
+          right={exportMsg ? <span className={`text-[11px] ${exportMsg.startsWith("导出失败") ? "text-red-500" : "text-[var(--accent)]"}`}>{exportMsg}</span> : null}>
           用例与执行
         </SectionTitle>
+        {!sidebarSections.cases && (
+          <>
         {activeEnvId ? (
           <div className="mb-2 truncate text-[11px] text-gray-500" title="运行将使用当前环境配置">
             环境：<strong className="text-gray-700">{environments.find(e => e.id === activeEnvId)?.name || activeEnvId}</strong>
@@ -339,8 +367,14 @@ export default function App() {
             onExport={exportCases}
           />
         </div>
+          </>
+        )}
 
-        <SectionTitle>知识库检索</SectionTitle>
+        <SectionTitle collapsible collapsed={sidebarSections.kb} onToggle={() => toggleSidebarSection("kb")}>
+          知识库检索
+        </SectionTitle>
+        {!sidebarSections.kb && (
+          <>
         <div className="relative">
           <Search size={13} className="absolute left-2.5 top-2.5 text-gray-400" />
           <input value={kbQuery} onChange={(e) => setKbQuery(e.target.value)}
@@ -356,6 +390,8 @@ export default function App() {
             </div>
           ))}
         </div>
+          </>
+        )}
         </div>
       </aside>
 
