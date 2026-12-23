@@ -1,5 +1,6 @@
 import React from "react";
 import { clsx } from "clsx";
+import { ChevronRight } from "lucide-react";
 
 export function Badge({ tone = "neutral", children, className, dot = false }) {
   const tones = {
@@ -59,10 +60,21 @@ export function Panel({ className, children }) {
   );
 }
 
-export function SectionTitle({ children, right }) {
+export function SectionTitle({ children, right, collapsible = false, collapsed = false, onToggle, count }) {
   return (
-    <div className="flex items-center justify-between mb-2">
-      <h3 className="whitespace-nowrap text-[11px] font-semibold uppercase tracking-wider text-gray-400">{children}</h3>
+    <div className="mb-2 flex items-center justify-between">
+      {collapsible ? (
+        <button type="button" onClick={onToggle} title={collapsed ? "展开" : "折叠"}
+          className="flex items-center gap-1 text-left text-[11px] font-semibold uppercase tracking-wider text-gray-400 hover:text-gray-600">
+          <ChevronRight size={11} className={`transition-transform ${collapsed ? "" : "rotate-90"}`} />
+          <span className="whitespace-nowrap">{children}</span>
+          {count !== undefined && (
+            <span className="rounded bg-gray-100 px-1 text-[10px] font-normal text-gray-500">{count}</span>
+          )}
+        </button>
+      ) : (
+        <h3 className="whitespace-nowrap text-[11px] font-semibold uppercase tracking-wider text-gray-400">{children}</h3>
+      )}
       {right}
     </div>
   );
