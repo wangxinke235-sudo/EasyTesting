@@ -10,6 +10,7 @@ import CaseTree from "./components/CaseTree";
 import CaseDetailPage from "./components/CaseDetailPage";
 import ProjectView from "./components/ProjectView";
 import SettingsModal from "./components/SettingsModal";
+import RunDialog from "./components/RunDialog";
 
 export default function App() {
   const [health, setHealth] = useState(null);
@@ -36,6 +37,8 @@ export default function App() {
   const esRef = useRef(null);
   const [canceling, setCanceling] = useState(false);
   const [cancelMsg, setCancelMsg] = useState("");
+  const [runDialogNames, setRunDialogNames] = useState(null);
+  const [starting, setStarting] = useState(false);
   const kbTimer = useRef(null);
 
   const exportCases = useCallback(async (format, names) => {
@@ -174,15 +177,15 @@ export default function App() {
     } catch (e) { alert("切换项目失败：" + e.message); }
   }
 
-  async function startRun(names) {
+  async function startRun(names, opts = {}) {
     if (runData && !runData.run.finished_at) { alert("当前运行尚未结束"); return; }
-    const activeEnv = environments.find(e => e.id === activeEnvId);
     const body = {};
-    if (activeEnv) {
-      body.environment_id = activeEnv.id;
-    } else {
-      body.sim = sim;
+    if (opts.sim || (!opts.environment_id && !environments.find(e => e.id === activeEnvId))) {
+      body.sim = true;
+    } else if (opts.environment_id || activeEnvId) {
+      body.environment_id = opts.environment_id || activeEnvId;
     }
+    if (opts.prefix) body.prefix = opts.prefix;
     if (names && names.length) body.cases = names;
     try {
       const res = await api("/api/agent/run", {
@@ -192,7 +195,24 @@ export default function App() {
       setView("runs");
       await loadRuns();
       await openRun(res.run_id);
-    } catch (e) { alert("启动失败：" + e.message); }
+      return true;
+    } catch (e) { alert("启动失败：" + e.message); return false; }
+  }
+
+  function requestRun(names) {
+    if (runData && !runData.run.finished_at) { alert("当前运行尚未结束"); return; }
+    if (!names || names.length === 0) return;
+    setRunDialogNames(names);
+  }
+
+  async function confirmRun(payload) {
+    setStarting(true);
+    try {
+      const ok = await startRun(payload.cases, payload);
+      if (ok) setRunDialogNames(null);
+    } finally {
+      setStarting(false);
+    }
   }
 
   async function cancelRun() {
@@ -314,7 +334,7 @@ export default function App() {
             selected={selectedCases}
             setSelected={setSelectedCases}
             disabledRun={!!(runData && !runData.run.finished_at)}
-            onRunSelected={(names) => startRun(names)}
+            onRunSelected={(names) => requestRun(names)}
             onOpenCase={(name) => { setCaseDetailName(name); setView("runs"); }}
             onExport={exportCases}
           />
@@ -350,7 +370,7 @@ export default function App() {
             key={activeProject}
             caseName={caseDetailName}
             onBack={() => setCaseDetailName(null)}
-            onRunCase={async (name) => { await startRun([name]); }}
+            onRunCase={(name) => requestRun([name])}
             onOpenRun={(runId, focusCase) => openRun(runId, focusCase)}
           />
         ) : (
@@ -476,6 +496,17 @@ export default function App() {
         onClose={() => setSettingsOpen(false)}
         llmStatus={llmStatus}
         onSaved={async () => { try { setLlmStatus((await api("/api/settings/llm")).llm || null); } catch {} }}
+      />
+      <RunDialog
+        open={!!runDialogNames}
+        names={runDialogNames || []}
+        cases={cases}
+        environments={environments}
+        defaultEnvId={activeEnvId}
+        defaultSim={sim}
+        busy={starting}
+        onClose={() => { if (!starting) setRunDialogNames(null); }}
+        onConfirm={confirmRun}
       />
     </div>
   );

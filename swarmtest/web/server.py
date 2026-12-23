@@ -693,7 +693,8 @@ class AgentService:
     def start_run(self, case_names: list[str] | None = None, *,
                   sim: bool | None = None, client_id: str | None = None,
                   faults: list[dict[str, Any]] | None = None,
-                  environment_id: str | None = None) -> dict[str, Any]:
+                  environment_id: str | None = None,
+                  prefix: str | None = None) -> dict[str, Any]:
         if self._registry is not None:
             all_cases, by_name = self._registry.cases, self._registry.by_name
         else:
@@ -706,7 +707,7 @@ class AgentService:
             cases = [by_name[n] for n in case_names]
         else:
             cases = list(all_cases)
-        prefix = (self.config.run_policy or {}).get("run_prefix") or ""
+        # run prefix is bound to this run (chosen in the web run dialog / CLI --run-prefix)
         run_id = new_agent_run_id(prefix)
         project_name = self.project_name()
         # Pre-create the run row synchronously so clients polling
@@ -1353,7 +1354,8 @@ def _make_handler(service: AgentService):
                     res = service.start_run(cases, sim=body.get("sim"),
                                             client_id=self._client_id(),
                                             faults=body.get("faults"),
-                                            environment_id=body.get("environment_id"))
+                                            environment_id=body.get("environment_id"),
+                                            prefix=body.get("prefix") or body.get("run_prefix"))
                 except ValueError as exc:
                     self._send_json({"error": str(exc)}, 400)
                     return
