@@ -117,6 +117,7 @@ class AgentService:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.store = AgentStore(self.data_dir / "agent.db")
         self.store.mark_interrupted_runs()
+        self._knowledge_dir_fixed = Path(knowledge_dir) if knowledge_dir else None
         if knowledge_dir:
             self.knowledge_dir = Path(knowledge_dir)
         else:
@@ -241,9 +242,9 @@ class AgentService:
                 "docs": [h for h in (hits + related) if h.get("kind") == "doc"][:5],
                 "registers": [h for h in (hits + related) if h.get("kind") == "register"][:5],
             }
-        # recent executions from the agent store
+        # recent executions from the agent store (scoped to the active project)
         runs = []
-        for r in self.store.list_runs():
+        for r in self.list_runs():
             if len(runs) >= run_limit:
                 break
             for c in self.store.get_cases(r["run_id"]):
@@ -317,6 +318,60 @@ class AgentService:
         stamp = time.strftime("%Y%m%d%H%M%S")
         filename = f"cases_standalone_{stamp}.py" if not case_names else f"cases_{len(cases)}_{stamp}.py"
         return body, filename
+
+    def project_name(self) -> str:
+        project = self._project()
+        return project.name if project is not None else ""
+
+    def list_projects(self) -> dict[str, Any]:
+        from ..framework.project import active_project_name, list_project_names, workspace_root
+        ws = workspace_root()
+        names = list_project_names(ws)
+        try:
+            active = active_project_name(ws)
+        except FileNotFoundError:
+            active = ""
+        projects = []
+        for name in names:
+            pdir = ws / "projects" / name
+            projects.append({
+                "name": name,
+                "active": name == active,
+                "knowledge": (pdir / "knowledge").is_dir(),
+            })
+        return {"projects": projects, "active": active}
+
+    def switch_project(self, name: str) -> dict[str, Any]:
+        """Activate another project workspace and rebind cases/config/knowledge/envs."""
+        from ..framework.project import default_config, load_project, set_active_project
+        project = load_project(name)
+        cfg_path = project.config_path
+        try:
+            new_config = PlatformConfig.load(cfg_path) if cfg_path else default_config(project)
+        except (OSError, KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"failed to load project config: {exc}") from exc
+        set_active_project(name)
+        if self._registry is None:
+            case_registry.reload_registry(name)
+        if self._knowledge_dir_fixed is None:
+            kd = project.knowledge_dir
+            self.knowledge_dir = kd if kd.is_dir() else DEFAULT_KNOWLEDGE_DIR
+        self.config = new_config
+        self.environment_store = self._resolve_environment_store()
+        return self.list_projects()
+
+    def list_runs(self) -> list[dict[str, Any]]:
+        """Agent runs belonging to the active project."""
+        runs = self.store.list_runs()
+        active = self.project_name()
+        if not active:
+            return runs
+        return [r for r in runs if self._run_project(r) == active]
+
+    @staticmethod
+    def _run_project(run: dict[str, Any]) -> str:
+        meta = run.get("meta") or {}
+        return str(meta.get("project") or (meta.get("knowledge") or {}).get("project") or "")
 
     def project_settings(self) -> dict[str, Any]:
         """Firmware + run policy are project-scoped and shared by every environment."""
@@ -653,10 +708,12 @@ class AgentService:
             cases = list(all_cases)
         prefix = (self.config.run_policy or {}).get("run_prefix") or ""
         run_id = new_agent_run_id(prefix)
+        project_name = self.project_name()
         # Pre-create the run row synchronously so clients polling
         # GET /api/agent/runs/<id> right after POST never race the worker thread.
         self.store.create_run(run_id, meta={"cases": [c.name for c in cases],
-                                            "dut_id": self.config.dut_id})
+                                            "dut_id": self.config.dut_id,
+                                            "project": project_name})
         # deep-copy config so simulator redirection does not leak between runs
         import copy
         env_used = None
@@ -676,6 +733,7 @@ class AgentService:
             cfg.sim["faults"] = faults
         runner = make_agent_runner(cfg, store=self.store, run_id=run_id,
                                    knowledge_dir=self.knowledge_dir,
+                                   project=project_name or None,
                                    environment=env_used.to_dict(redact=True) if env_used else None)
         with self._lock:
             self._runners[run_id] = runner
@@ -1053,27 +1111,6 @@ def _make_handler(service: AgentService):
             parsed = urlparse(self.path)
             path = parsed.path
             qs = parse_qs(parsed.query)
-            if path == "/" or path == "/index.html":
-                self._send_file(STATIC_DIR / "index.html", "text/html; charset=utf-8")
-                return
-            if not path.startswith("/api/"):
-                # Vite build output (hashed assets) + SPA fallback.
-                rel = path.lstrip("/")
-                candidate = (STATIC_DIR / rel).resolve()
-                try:
-                    candidate.relative_to(STATIC_DIR.resolve())
-                except ValueError:
-                    candidate = None
-                if candidate is not None and candidate.is_file():
-                    ctype, _ = mimetypes.guess_type(candidate.name)
-                    if candidate.suffix == ".js":
-                        ctype = "application/javascript; charset=utf-8"
-                    elif candidate.suffix == ".css":
-                        ctype = "text/css; charset=utf-8"
-                    self._send_file(candidate, ctype or "application/octet-stream")
-                    return
-                self._send_file(STATIC_DIR / "index.html", "text/html; charset=utf-8")
-                return
             if path in ("/api/export/excel", "/api/export/python"):
                 raw_cases = (qs.get("cases") or [""])[0]
                 names = [unquote(n).strip() for n in raw_cases.split(",") if n.strip()] or None
@@ -1098,6 +1135,27 @@ def _make_handler(service: AgentService):
                 self.end_headers()
                 self.wfile.write(body)
                 return
+            if path == "/" or path == "/index.html":
+                self._send_file(STATIC_DIR / "index.html", "text/html; charset=utf-8")
+                return
+            if not path.startswith("/api/"):
+                # Vite build output (hashed assets) + SPA fallback.
+                rel = path.lstrip("/")
+                candidate = (STATIC_DIR / rel).resolve()
+                try:
+                    candidate.relative_to(STATIC_DIR.resolve())
+                except ValueError:
+                    candidate = None
+                if candidate is not None and candidate.is_file():
+                    ctype, _ = mimetypes.guess_type(candidate.name)
+                    if candidate.suffix == ".js":
+                        ctype = "application/javascript; charset=utf-8"
+                    elif candidate.suffix == ".css":
+                        ctype = "text/css; charset=utf-8"
+                    self._send_file(candidate, ctype or "application/octet-stream")
+                    return
+                self._send_file(STATIC_DIR / "index.html", "text/html; charset=utf-8")
+                return
             if path == "/api/health":
                 active_env = None
                 if service.environment_store is not None:
@@ -1106,7 +1164,11 @@ def _make_handler(service: AgentService):
                         active_env = {"id": env.id, "name": env.name,
                                       "dut_id": env.dut.get("dut_id", "")}
                 self._send_json({"ok": True, "dut_id": service.config.dut_id,
+                                 "project": service.project_name(),
                                  "environment": active_env})
+                return
+            if path == "/api/projects":
+                self._send_json(service.list_projects())
                 return
             if path == "/api/cases":
                 self._send_json([service.case_info(c) for c in service.case_classes()])
@@ -1196,7 +1258,7 @@ def _make_handler(service: AgentService):
                 self._send_json({"query": q, "hits": service.knowledge_search(q)})
                 return
             if path == "/api/agent/runs":
-                self._send_json({"runs": service.store.list_runs()})
+                self._send_json({"runs": service.list_runs()})
                 return
             if path.startswith("/api/agent/runs/") and "/cases/" in path and path.endswith("/logs"):
                 rest = path[len("/api/agent/runs/"):-len("/logs")]
@@ -1239,6 +1301,22 @@ def _make_handler(service: AgentService):
         def do_PUT(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
             path = parsed.path
+            if path == "/api/projects/active":
+                body = self._read_body()
+                name = str(body.get("name", "")).strip()
+                if not name:
+                    self._send_json({"error": "missing project name"}, 400)
+                    return
+                try:
+                    result = service.switch_project(name)
+                except FileNotFoundError as exc:
+                    self._send_json({"error": str(exc)}, 404)
+                    return
+                except ValueError as exc:
+                    self._send_json({"error": str(exc)}, 400)
+                    return
+                self._send_json(result)
+                return
             if path == "/api/project/settings":
                 body = self._read_body()
                 try:

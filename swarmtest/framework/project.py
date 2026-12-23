@@ -51,10 +51,39 @@ def active_project_name(root: Path | None = None) -> str:
             return str(name)
     projects = root / "projects"
     if projects.is_dir():
-        subs = sorted(p for p in projects.iterdir() if p.is_dir())
+        subs = sorted(p for p in projects.iterdir() if p.is_dir() and not p.name.startswith("."))
         if subs:
             return subs[0].name
     raise FileNotFoundError(f"no active project defined under {root}")
+
+
+def list_project_names(root: Path | None = None) -> list[str]:
+    ws = root or workspace_root()
+    projects = ws / "projects"
+    if not projects.is_dir():
+        return []
+    return sorted(p.name for p in projects.iterdir()
+                  if p.is_dir() and not p.name.startswith("."))
+
+
+def set_active_project(name: str, *, root: Path | None = None) -> str:
+    ws = root or workspace_root()
+    pdir = ws / "projects" / name
+    if not pdir.is_dir():
+        raise FileNotFoundError(f"project directory not found: {pdir}")
+    meta = ws / "project.yaml"
+    data: dict[str, Any] = {}
+    if meta.is_file():
+        try:
+            loaded = yaml.safe_load(meta.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                data = loaded
+        except (yaml.YAMLError, OSError):
+            data = {}
+    data["active"] = name
+    ws.mkdir(parents=True, exist_ok=True)
+    meta.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    return name
 
 
 @dataclass

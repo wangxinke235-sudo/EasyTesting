@@ -53,7 +53,7 @@ class PlatformConfig:
     def load(cls, path: str | Path) -> "PlatformConfig":
         raw = json.loads(Path(path).read_text(encoding="utf-8"))
         targets = {
-            name: TargetConfig(name=name, **tc)
+            name: TargetConfig(name=name, **{k: v for k, v in tc.items() if k != "name"})
             for name, tc in raw.get("targets", {}).items()
         }
         fw = FirmwareConfig(**raw.get("firmware", {}))

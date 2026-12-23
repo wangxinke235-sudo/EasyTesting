@@ -34,9 +34,11 @@ class AgentRunner:
         run_root: Path | None = None,
         emit: Any = None,
         environment: dict[str, Any] | None = None,
+        project: str | None = None,
     ) -> None:
         self.config = config
         self.environment = environment
+        self.project = project
         self.store = store
         self.run_id = run_id
         self.kb = knowledge
@@ -74,14 +76,17 @@ class AgentRunner:
         if self.llm is not None and self.llm.cfg.usable:
             # audit which model was used; never record credentials
             llm_meta = {"model": self.llm.cfg.model, "tool_loop": self.llm.cfg.tool_loop}
-        self.store.create_run(self.run_id, meta={
+        meta: dict[str, Any] = {
             "cases": [c.name for c in case_classes],
             "dut_id": self.config.dut_id,
             "knowledge": self.kb.summary() if self.kb else None,
             "llm": llm_meta,
             "faults": self.config.sim.get("faults") or None,
             "environment": self.environment,
-        })
+        }
+        if self.project:
+            meta["project"] = self.project
+        self.store.create_run(self.run_id, meta=meta)
         self.event("run_start", f"开始执行 {len(case_classes)} 个用例",
                    f"run_id={self.run_id}")
 
@@ -161,7 +166,7 @@ class AgentRunner:
 
     async def _diagnose(self, cls: Type[TestCase], result: Any, name: str) -> dict[str, Any]:
         from ..cases import registry as case_registry
-        case_registry.reload_registry()
+        case_registry.reload_registry(self.project)
         CASE_BY_NAME = case_registry.CASE_BY_NAME
         self.event("diagnosis_start", f"开始定位 {name}", result.error or "")
 
@@ -207,7 +212,8 @@ def make_agent_runner(config: PlatformConfig, *, store: AgentStore,
                       run_id: str | None = None,
                       knowledge_dir: str | Path | None = None,
                       emit: Any = None,
-                      environment: dict[str, Any] | None = None) -> AgentRunner:
+                      environment: dict[str, Any] | None = None,
+                      project: str | None = None) -> AgentRunner:
     kb = None
     if knowledge_dir:
         try:
@@ -224,4 +230,5 @@ def make_agent_runner(config: PlatformConfig, *, store: AgentStore,
         llm=llm,
         emit=emit,
         environment=environment,
+        project=project,
     )

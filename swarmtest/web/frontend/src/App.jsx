@@ -28,6 +28,8 @@ export default function App() {
   const [llmStatus, setLlmStatus] = useState(null);
   const [environments, setEnvironments] = useState([]);
   const [activeEnvId, setActiveEnvId] = useState(null);
+  const [projects, setProjects] = useState([]);
+  const [activeProject, setActiveProject] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [caseDetailName, setCaseDetailName] = useState(null);
   const [exportMsg, setExportMsg] = useState("");
@@ -60,6 +62,11 @@ export default function App() {
       const envRes = await api("/api/environments");
       setEnvironments(envRes.environments || []);
       setActiveEnvId(envRes.active_id || null);
+    } catch {}
+    try {
+      const projRes = await api("/api/projects");
+      setProjects(projRes.projects || []);
+      setActiveProject(projRes.active || "");
     } catch {}
   }, []);
 
@@ -143,6 +150,30 @@ export default function App() {
     }, 250);
   }, [kbQuery]);
 
+  async function switchProject(name) {
+    if (!name || name === activeProject) return;
+    closeStream();
+    try {
+      const res = await api("/api/projects/active", {
+        method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      });
+      setProjects(res.projects || []);
+      setActiveProject(res.active || name);
+      setCurrentRunId(null);
+      setRunData(null);
+      setEvents([]);
+      setSelectedCase(null);
+      setSelectedCases(new Set());
+      setCaseDetailName(null);
+      setKbQuery("");
+      setKbHits([]);
+      setLlmStatus(null);
+      await loadMeta();
+      await loadRuns();
+    } catch (e) { alert("切换项目失败：" + e.message); }
+  }
+
   async function startRun(names) {
     if (runData && !runData.run.finished_at) { alert("当前运行尚未结束"); return; }
     const activeEnv = environments.find(e => e.id === activeEnvId);
@@ -201,6 +232,15 @@ export default function App() {
           </div>
           <h1 className="text-[14px] font-semibold tracking-tight">SwarmTest 工作台</h1>
         </div>
+        {projects.length > 0 && activeProject && (
+          <select value={activeProject} onChange={(e) => switchProject(e.target.value)}
+            title="当前项目"
+            className="rounded-md border border-[var(--border)] bg-white px-2 py-1 text-[12px] text-gray-700 outline-none focus:border-[var(--accent)]">
+            {projects.map(p => (
+              <option key={p.name} value={p.name}>{p.name}</option>
+            ))}
+          </select>
+        )}
         {activeEnvId && environments.length > 0 && (
           <Badge tone="accent" dot title="当前测试环境">
             {environments.find(e => e.id === activeEnvId)?.name || activeEnvId}
@@ -302,11 +342,12 @@ export default function App() {
       {/* Main canvas */}
       <main className={`min-h-0 bg-[#fbfafa] p-4 ${view === "kb" || (view === "runs" && caseDetailName) ? "flex flex-col overflow-hidden" : "overflow-y-auto"}`}>
         {view === "platform" ? (
-          <PlatformView onActiveChange={() => loadMeta()} />
+          <PlatformView key={activeProject} onActiveChange={() => loadMeta()} />
         ) : view === "project" ? (
-          <ProjectView />
-        ) : view === "kb" ? <KnowledgeView /> : caseDetailName ? (
+          <ProjectView key={activeProject} />
+        ) : view === "kb" ? <KnowledgeView key={activeProject} /> : caseDetailName ? (
           <CaseDetailPage
+            key={activeProject}
             caseName={caseDetailName}
             onBack={() => setCaseDetailName(null)}
             onRunCase={async (name) => { await startRun([name]); }}
