@@ -31,6 +31,8 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [caseDetailName, setCaseDetailName] = useState(null);
   const esRef = useRef(null);
+  const [canceling, setCanceling] = useState(false);
+  const [cancelMsg, setCancelMsg] = useState("");
   const kbTimer = useRef(null);
 
   const loadMeta = useCallback(async () => {
@@ -56,6 +58,8 @@ export default function App() {
   const openRun = useCallback(async (runId, focusCase = null) => {
     closeStream();
     setCurrentRunId(runId);
+    setCanceling(false);
+    setCancelMsg("");
     setSelectedCase(focusCase || null);
     setCaseDetailName(null);
     setView("runs");
@@ -145,8 +149,16 @@ export default function App() {
   }
 
   async function cancelRun() {
-    if (!currentRunId) return;
-    try { await api(`/api/agent/runs/${encodeURIComponent(currentRunId)}/cancel`, { method: "POST" }); } catch {}
+    if (!currentRunId || canceling) return;
+    setCanceling(true);
+    setCancelMsg("正在请求取消，当前用例会继续执行完，随后停止运行…");
+    try {
+      await api(`/api/agent/runs/${encodeURIComponent(currentRunId)}/cancel`, { method: "POST" });
+      setCancelMsg("已发送取消请求，当前用例结束后停止；正在等待结束状态…");
+    } catch (e) {
+      setCanceling(false);
+      setCancelMsg("取消失败：" + e.message);
+    }
   }
 
   const run = runData?.run;
@@ -296,7 +308,10 @@ export default function App() {
                     {run.verdict && <Badge tone={run.verdict}>{run.verdict}</Badge>}
                     <span className="mono text-[12px] text-gray-500">{run.run_id}</span>
                     <div className="flex-1" />
-                    {!run.finished_at && <Btn onClick={cancelRun}><Square size={12} /> 取消运行</Btn>}
+                    {!run.finished_at && <Btn onClick={cancelRun} disabled={canceling}><Square size={12} /> {canceling ? "取消中…" : "取消运行"}</Btn>}
+                    {!run.finished_at && cancelMsg && (
+                      <span className="text-[11px] text-gray-500">{cancelMsg}</span>
+                    )}
                   </div>
                   <div className="grid grid-cols-[96px_1fr] gap-x-3 gap-y-1 text-[13px]">
                     <div className="text-gray-400">开始时间</div><div className="mono text-[12px]">{run.started_at || ""}</div>
