@@ -64,3 +64,40 @@ class MyCase(ShellCase):
 - 用例体（setup + run）超时由 `case.timeout` 控制
 - teardown 独立 180s 超时，总是执行
 - 用例结束后自动关闭 target 连接
+
+## 用例导出
+
+`swarmtest export` 把当前项目用例导出为两种交付形态：
+
+### Excel 表单（与测试表单一一对应）
+
+```bash
+swarmtest export --format xlsx                          # 全部用例 -> exports/cases_export.xlsx
+swarmtest export --format xlsx --cases AMU_001 DPMP_004 # 指定用例
+swarmtest export --format xlsx --form 表单.xlsx          # 指定表单源（.xlsx/.json；默认取 forms/ 下最新 xlsx，其次 json）
+```
+
+- 输出为 21 列表单（Depth / 特性_* / 用例_*），优先用表单行回填；表单缺失字段
+  回落到用例类属性与 `case_meta.yaml`；`用例_自动化脚本/路径` 填用例源文件相对路径。
+- xlsx 写入用标准库（zipfile + inlineStr OOXML），无需 openpyxl；
+  `swarmtest.export.read_xlsx_rows` 可读回校验。
+- Web 工作台同步提供下载：`GET /api/export/excel?cases=A,B`（不传 cases 导出全部），
+  前端用例树的「导出 Excel / 导出 Python」按钮。
+
+### 独立 Python 执行脚本（脱离平台运行）
+
+```bash
+swarmtest export --format python --out cases_standalone.py
+# 在目标机器上（无需安装 swarmtest 包）：
+python cases_standalone.py --list
+python cases_standalone.py --config project_config.json --case AMU_001 --report report.json
+python cases_standalone.py --ipu-host 10.x.x.x --ipu-port 2323   # 简化 telnet 目标
+```
+
+- 单文件内嵌：原始生成用例源码、`iautos_compat.py`、用例基类、运行时适配层、
+  以及用例引用的 `iautos_data/reg_info/*.json`（zlib+base64，运行时解包到临时目录）。
+- 不重写业务代码：运行时在 `sys.modules` 预置最小 `swarmtest.*` 兼容模块，
+  兼容层与用例源码保持原样。
+- 依赖：Python 3.10+；telnet 目标需 `pip install telnetlib3`，SSH 目标需 `asyncssh`。
+- 每个用例独立 setup/run/teardown，输出逐用例 PASS/FAIL/检查点统计，非零退出码表示存在失败。
+- 模拟器配置（`sim`）在导出脚本中始终禁用：该脚本面向真实 telnet/SSH 目标。

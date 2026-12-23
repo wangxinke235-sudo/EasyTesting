@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Play, RefreshCw, Search, Square, CheckSquare, ListChecks, BookOpen, History, Server, Settings } from "lucide-react";
-import { api } from "./api";
+import { api, downloadApi } from "./api";
 import { Badge, Btn, Panel, SectionTitle } from "./ui";
 import ChatPanel from "./components/ChatPanel";
 import CaseDetail from "./components/CaseDetail";
@@ -30,10 +30,26 @@ export default function App() {
   const [activeEnvId, setActiveEnvId] = useState(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [caseDetailName, setCaseDetailName] = useState(null);
+  const [exportMsg, setExportMsg] = useState("");
   const esRef = useRef(null);
   const [canceling, setCanceling] = useState(false);
   const [cancelMsg, setCancelMsg] = useState("");
   const kbTimer = useRef(null);
+
+  const exportCases = useCallback(async (format, names) => {
+    const qs = names && names.length ? `?cases=${encodeURIComponent(names.join(","))}` : "";
+    try {
+      if (format === "excel") {
+        await downloadApi(`/api/export/excel${qs}`, "TestCase_Export.xlsx");
+      } else {
+        await downloadApi(`/api/export/python${qs}`, "cases_standalone.py");
+      }
+      setExportMsg("导出成功");
+    } catch (e) {
+      setExportMsg("导出失败：" + e.message);
+    }
+    setTimeout(() => setExportMsg(""), 4000);
+  }, []);
 
   const loadMeta = useCallback(async () => {
     try { setHealth(await api("/api/health")); } catch {}
@@ -240,7 +256,9 @@ export default function App() {
           ))}
         </div>
 
-        <SectionTitle>用例与执行</SectionTitle>
+        <SectionTitle right={exportMsg ? <span className={`text-[11px] ${exportMsg.startsWith("导出失败") ? "text-red-500" : "text-[var(--accent)]"}`}>{exportMsg}</span> : null}>
+          用例与执行
+        </SectionTitle>
         {activeEnvId ? (
           <div className="mb-2 truncate text-[11px] text-gray-500" title="运行将使用当前环境配置">
             环境：<strong className="text-gray-700">{environments.find(e => e.id === activeEnvId)?.name || activeEnvId}</strong>
@@ -258,6 +276,7 @@ export default function App() {
             disabledRun={!!(runData && !runData.run.finished_at)}
             onRunSelected={(names) => startRun(names)}
             onOpenCase={(name) => { setCaseDetailName(name); setView("runs"); }}
+            onExport={exportCases}
           />
         </div>
 

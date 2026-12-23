@@ -34,7 +34,7 @@ function collectCases(node) {
   return out;
 }
 
-export default function CaseTree({ cases, selected, setSelected, onRunSelected, disabledRun, onOpenCase }) {
+export default function CaseTree({ cases, selected, setSelected, onRunSelected, disabledRun, onOpenCase, onExport }) {
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState(() => new Set());
   const autoExpanded = useRef(false);
@@ -174,6 +174,14 @@ export default function CaseTree({ cases, selected, setSelected, onRunSelected, 
           disabled={disabledRun || selectedCount === 0}
           onClick={() => onRunSelected([...selected])}>运行选中 ({selectedCount})</Btn>
       </div>
+      {onExport && (
+        <div className="mb-2 flex items-center gap-1.5">
+          <Btn className="flex-1 !px-2 !py-1 !text-[12px]" title={selectedCount ? "导出选中用例为表单 Excel" : "导出全部用例为表单 Excel"}
+            onClick={() => onExport("excel", [...selected])}>导出 Excel</Btn>
+          <Btn className="flex-1 !px-2 !py-1 !text-[12px]" title={selectedCount ? "导出选中用例为独立 Python 脚本" : "导出全部用例为独立 Python 脚本"}
+            onClick={() => onExport("python", [...selected])}>导出 Python</Btn>
+        </div>
+      )}
       <div className="mb-1 flex items-center justify-between px-1 text-[11px] text-gray-400">
         <span>用例目录 · 共 {total} 个</span>
         <span>{selectedCount} 已选</span>
