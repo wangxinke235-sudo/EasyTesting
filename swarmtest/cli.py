@@ -88,6 +88,39 @@ async def _run(args: argparse.Namespace) -> int:
     return 0 if passed == len(results) else 1
 
 
+def _project_cases(args: argparse.Namespace) -> tuple[Any, list[Type[TestCase]]]:
+    """Load the active workspace project + selected cases for export."""
+    from .framework.project import load_project
+    from .export import select_cases
+
+    project = load_project()
+    reg = project.load_cases()
+    names = args.cases if getattr(args, "cases", None) else None
+    cases = select_cases(reg.cases, names)
+    if not cases:
+        raise SystemExit("no cases to export (project has no cases)")
+    return project, cases
+
+
+def _export(args: argparse.Namespace) -> int:
+    from .export import export_excel, export_python
+
+    project, cases = _project_cases(args)
+    fmt = args.format
+    if fmt == "python":
+        fmt = "py"
+    if not args.out:
+        out = Path("exports") / (f"cases_export.xlsx" if fmt == "xlsx" else "cases_standalone.py")
+    else:
+        out = Path(args.out)
+    if fmt == "xlsx":
+        path = export_excel(cases, out, project=project, form_path=args.form)
+    else:
+        path = export_python(cases, out, project=project)
+    print(f"Exported {len(cases)} case(s) -> {path}")
+    return 0
+
+
 def _build(args: argparse.Namespace) -> int:
     cfg, _ = _load_config(args.config)
     wf = FirmwareWorkflow(cfg.firmware)
@@ -115,6 +148,14 @@ def main(argv: list[str] | None = None) -> int:
     p_form.add_argument("--plan-out", default=None, help="write the generated verification plan here")
     p_form.add_argument("--list", action="store_true", help="list parsed case ids and skip plan output")
     p_form.set_defaults(func=_form)
+
+    p_export = sub.add_parser("export", help="export cases to Excel form xlsx or standalone Python")
+    p_export.add_argument("--format", dest="format", choices=("xlsx", "py", "python"), default="xlsx",
+                          help="export format (default: xlsx)")
+    p_export.add_argument("--cases", nargs="*", default=None, help="case names; default: all project cases")
+    p_export.add_argument("--form", default=None, help="form source for 21-column rows (.xlsx or .json); default: forms/ in project")
+    p_export.add_argument("--out", default=None, help="output file (default: exports/cases_export.xlsx or cases_standalone.py)")
+    p_export.set_defaults(func=_export)
 
     p_build = sub.add_parser("build", help="build the 1650L_1920 firmware")
     p_build.add_argument("--config", default=None)

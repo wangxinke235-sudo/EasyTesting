@@ -53,6 +53,8 @@ swarmtest/
 │   │   ├── runtime_env.py        # 模拟器启动与 target 重定向（run/agent/web 共用）
 │   │   └── config.py             # 平台配置
 │   ├── evaluation/               # 评测层（Task / Criterion / Suite / Iteration / SQLite）
+│   ├── export.py                 # 用例导出：Excel 表单 xlsx + 独立 Python 脚本
+│   ├── standalone_runtime.py     # 独立导出脚本内嵌的运行时（无 swarmtest 依赖）
 │   ├── agent/                    # Agent 执行、失败诊断（规则 + LLM 工具循环）、SQLite 时间线
 │   ├── web/                      # Web 工作台（stdlib HTTP + SSE + 单页 UI）
 │   ├── cases/                    # 用例基类 ShellCase + 动态注册表（从 workspace 加载）
@@ -79,6 +81,9 @@ uv run swarmtest eval run workspace/projects/<project>/evals/smoke_suite.py --si
 uv run swarmtest knowledge show       # 查看当前项目知识库
 uv run swarmtest agent run --sim      # Agent 执行+定位（默认读取当前项目知识库）
 uv run swarmtest web --port 8080         # Web 工作台
+uv run swarmtest export --format xlsx                       # 导出用例表单 Excel（21 列，与上传表单同构）
+uv run swarmtest export --format xlsx --cases AMU_001 DPMP_004
+uv run swarmtest export --format python --out cases.py      # 导出可脱离平台的单文件 Python 用例脚本
 uv run pytest -q                             # 框架回归
 ```
 

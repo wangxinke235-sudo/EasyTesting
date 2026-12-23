@@ -286,6 +286,38 @@ class AgentService:
         except FileNotFoundError:
             return None
 
+    def export_excel_bytes(self, case_names: list[str] | None = None) -> tuple[bytes, str]:
+        """Build the 21-column form xlsx for (selected) cases; returns (bytes, filename)."""
+        import tempfile
+
+        from ..export import export_excel, select_cases
+        cases = select_cases(self.case_classes(), case_names)
+        if not cases:
+            raise ValueError("no cases to export")
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "cases_export.xlsx"
+            export_excel(cases, path, project=self._project())
+            body = path.read_bytes()
+        stamp = time.strftime("%Y%m%d%H%M%S")
+        filename = f"TestCase_Export_{stamp}.xlsx" if not case_names else f"cases_{len(cases)}_{stamp}.xlsx"
+        return body, filename
+
+    def export_python_bytes(self, case_names: list[str] | None = None) -> tuple[bytes, str]:
+        """Build the standalone python bundle for (selected) cases; returns (bytes, filename)."""
+        import tempfile
+
+        from ..export import export_python, select_cases
+        cases = select_cases(self.case_classes(), case_names)
+        if not cases:
+            raise ValueError("no cases to export")
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "cases_standalone.py"
+            export_python(cases, path, project=self._project())
+            body = path.read_bytes()
+        stamp = time.strftime("%Y%m%d%H%M%S")
+        filename = f"cases_standalone_{stamp}.py" if not case_names else f"cases_{len(cases)}_{stamp}.py"
+        return body, filename
+
     def project_settings(self) -> dict[str, Any]:
         """Firmware + run policy are project-scoped and shared by every environment."""
         project = self._project()
@@ -1040,6 +1072,30 @@ def _make_handler(service: AgentService):
                     self._send_file(candidate, ctype or "application/octet-stream")
                     return
                 self._send_file(STATIC_DIR / "index.html", "text/html; charset=utf-8")
+                return
+            if path in ("/api/export/excel", "/api/export/python"):
+                raw_cases = (qs.get("cases") or [""])[0]
+                names = [unquote(n).strip() for n in raw_cases.split(",") if n.strip()] or None
+                try:
+                    if path == "/api/export/excel":
+                        body, filename = service.export_excel_bytes(names)
+                        ctype = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                    else:
+                        body, filename = service.export_python_bytes(names)
+                        ctype = "text/x-python; charset=utf-8"
+                except KeyError as exc:
+                    self._send_json({"error": str(exc)}, 404)
+                    return
+                except ValueError as exc:
+                    self._send_json({"error": str(exc)}, 400)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
                 return
             if path == "/api/health":
                 active_env = None
