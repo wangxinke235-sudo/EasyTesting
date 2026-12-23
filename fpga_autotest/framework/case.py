@@ -128,6 +128,7 @@ class TestCase:
     name: str = "unnamed"
     title: str = ""
     description: str = ""
+    category: str = ""   # hierarchical grouping path, e.g. "能效/原型验证/DPM"
     product: str = "1650L_1920"
     tags: tuple[str, ...] = ()
     timeout: int = 600

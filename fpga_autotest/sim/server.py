@@ -400,29 +400,72 @@ class FirmwareSim:
         if not a:
             return []
         if a[0] == "init":
+            self._dpm_init_regs()
             return ["StaPwrInit OK", "DynPwrInit OK", "DpmCfgInit OK"]
         if a[0] == "sta" and len(a) >= 2:
             if a[1] in ("pwr", "clr"):
-                return []  # 1650L: empty #if branch
+                core = self.state.ppu_core(_dec(a[2]) if len(a) > 2 else 0)
+                if core is None:
+                    return []
+                idx = _dec(a[2]) if len(a) > 2 else 0
+                if a[1] == "clr":
+                    self.state.dpm_sta_acc[idx] = 0
+                else:
+                    self.state.dpm_sta_acc[idx] += 0x100
+                acc = self.state.dpm_sta_acc[idx]
+                line = (f"PrvStaEnergyClr OK, coreId:{idx}, staPwrTsensorEn:0, "
+                        f"accStaEnergyL:0x{acc:x}, accStaEnergyH:0x0, roundStaEnergy:0x{0x40:x}")
+                if a[1] == "pwr":
+                    line = (f"PrvStaEnergy OK, coreId:{idx}, staPwrTsensorEn:0, "
+                            f"accStaEnergyL:0x{acc:x}, accStaEnergyH:0x0, roundStaEnergy:0x{0x40:x}")
+                return [line]
             if a[1] == "scale" and len(a) >= 5:
                 core = self.state.ppu_core(_dec(a[2]))
                 if core:
                     ref, off = _hex(a[3]) & 0xFFFFF, _hex(a[4]) & 0xFFF
                     core.regs[0x681C] = ref | (off << 20)
                 return []
-            if a[1] == "alert":
+            if a[1] == "alert" and len(a) >= 4:
+                core = self.state.ppu_core(_dec(a[2]))
+                if core:
+                    en = _dec(a[3])
+                    # StaEn(): pwr_alert_sta_mask = !en, sta_pwr_en = g_DPMCtrlPara.staCalEn(1)
+                    core.regs[0x6804] = ((0 if en else 1) << 3) | (1 << 2)
                 return []
         if a[0] == "dyn" and len(a) >= 2:
-            if a[1] in ("pwr", "tcxo", "totalpwr"):
-                return []
+            if a[1] == "pwr":
+                idx = _dec(a[2]) if len(a) > 2 else 0
+                self.state.dpm_dyn_acc[idx] += 0x200
+                acc = self.state.dpm_dyn_acc[idx]
+                return [f"PrvDynEnergy OK, coreId:{idx}, accDynEnergyApb:0x{acc:x}, "
+                        f"roundDynEnergy:0x40, pcuDpmEnergy:0x10, core0_dpmEnergy:0x8"]
+            if a[1] == "tcxo":
+                idx = _dec(a[2]) if len(a) > 2 else 0
+                self.state.dpm_tcxo += 100
+                lo = self.state.dpm_tcxo & 0xFFFFFFFF
+                hi = (self.state.dpm_tcxo >> 32) & 0xFFFFFFFF
+                out = []
+                for i in range(4):
+                    out.append(f"PrvDpmCnt OK, coreId:{idx}, DPMCounterId:{i}, "
+                               f"DPMCounter:0x{0x100 + i:x}, DPMTcxoCntH:0x{hi:x}, DPMTcxoCntL:0x{lo:x}")
+                return out
+            if a[1] == "totalpwr":
+                idx = _dec(a[2]) if len(a) > 2 else 0
+                self.state.dpm_totalpwr += 0x50
+                return [f"PrvDpmTotalPwrSamp OK, coreId:{idx}, DPMTotalPwrSamp:0x{self.state.dpm_totalpwr:x}"]
             if a[1] == "param" and len(a) >= 4:
                 core = self.state.ppu_core(_dec(a[2]))
                 if core:
                     val = _hex(a[3]) & 0xFFFFFFFF
-                    for i in range(16):
-                        core.regs[R_DPM_CTRL_EN + 0x30 + i * 4] = val
+                    for i in range(36):
+                        core.regs[0x6030 + i * 4] = val
                 return []
-            if a[1] == "volt":
+            if a[1] == "volt" and len(a) >= 4:
+                core = self.state.ppu_core(_dec(a[2]))
+                if core:
+                    # VoltCodeApbCfgSet: volt_code_apb(8b) then soft pulse bit4 (volt_update)
+                    core.regs[0x6024] = _hex(a[3]) & 0xFF
+                    core.regs[0x601C] = 1 << 4
                 return []
             if a[1] == "scale" and len(a) >= 5:
                 core = self.state.ppu_core(_dec(a[2]))
@@ -430,6 +473,29 @@ class FirmwareSim:
                     core.regs[0x6808] = (_hex(a[3]) & 0xFF) | ((_hex(a[4]) & 0x7) << 8)
                 return []
         return []
+
+    def _dpm_init_regs(self) -> None:
+        """Mirror StaPwrInit/DynPwrInit default register writes (dpm_cmd.c)."""
+        for core in self.state.cores:
+            r = core.regs
+            # static: shift 1..6, scale 1..6, ref 0x10/offset 0x100
+            r[0x6814] = sum((i + 1) << (3 * i) for i in range(6))
+            r[0x680C] = 0x1 | (0x2 << 8)
+            r[0x6810] = 0x3 | (0x4 << 8) | (0x5 << 16) | (0x6 << 24)
+            r[0x681C] = 0x10 | (0x100 << 20)
+            # StaEn(addr, staPwrAlertEn=0, staCalEn=1): mask=1, sta_pwr_en=1
+            r[0x6804] = (1 << 3) | (1 << 2)
+            # dynamic
+            r[0x6024] = 0x80
+            r[0x6020] = 0x20000
+            r[0x6014] = 0x2 | (0x2BC << 4)
+            for i in range(36):
+                r[0x6030 + i * 4] = 0x400
+            r[0x6010] = 0xC
+            r[0x6000] = (0x14 << 16) | 0x14
+            r[0x6008] = 0x7
+            r[0x600C] = 0x1
+            r[0x6808] = 0x1
 
     # ---- dfs -------------------------------------------------------------
     def _cmd_dfs(self, a: list[str]) -> list[str]:

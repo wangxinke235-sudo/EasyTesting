@@ -328,6 +328,8 @@ def test_web_api_cases_knowledge_and_run(web_server) -> None:
     assert s.get(f"{base}/api/health", timeout=5).json()["ok"] is True
     cases = s.get(f"{base}/api/cases", timeout=5).json()
     assert isinstance(cases, list)
+    # hierarchical grouping metadata is exposed for the sidebar case tree
+    assert all("category" in c for c in cases)
     kb = s.get(f"{base}/api/knowledge/summary", timeout=5).json()["knowledge"]
     assert kb["project"]
     hits = s.get(f"{base}/api/knowledge/search", params={"q": "PPU"}, timeout=5).json()["hits"]

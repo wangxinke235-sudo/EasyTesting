@@ -18,6 +18,7 @@ from fpga_autotest.cases.base import ShellCase
 class MyCase(ShellCase):
     name = "MY_CASE_001"
     title = "示例用例"
+    category = "能效/原型验证/DPM"  # 可选：Web 侧边栏用例目录分级路径
     tags = ("my",)
     timeout = 60
 

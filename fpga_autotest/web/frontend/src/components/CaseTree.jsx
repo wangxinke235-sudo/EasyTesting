@@ -1,0 +1,178 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { ChevronRight, ChevronDown, Folder, FolderOpen, FileCode2, Search, CheckSquare, Square } from "lucide-react";
+import { Badge, Btn } from "../ui";
+
+function buildTree(cases) {
+  const root = { name: "", path: "", children: new Map(), cases: [] };
+  for (const c of cases) {
+    const cat = (c.category || "").trim() || "未分类";
+    const parts = cat.split("/").map(s => s.trim()).filter(Boolean);
+    let node = root;
+    let path = "";
+    for (const part of parts) {
+      path = path ? `${path}/${part}` : part;
+      if (!node.children.has(part)) {
+        node.children.set(part, { name: part, path, children: new Map(), cases: [] });
+      }
+      node = node.children.get(part);
+    }
+    node.cases.push(c);
+  }
+  const sortNode = (n) => {
+    const children = [...n.children.values()].sort((a, b) => a.name.localeCompare(b.name));
+    n.children = children;
+    children.forEach(sortNode);
+    n.cases.sort((a, b) => a.name.localeCompare(b.name));
+  };
+  sortNode(root);
+  return root;
+}
+
+function collectCases(node) {
+  const out = [...node.cases];
+  for (const ch of node.children || []) out.push(...collectCases(ch));
+  return out;
+}
+
+export default function CaseTree({ cases, selected, setSelected, onRunSelected, disabledRun }) {
+  const [query, setQuery] = useState("");
+  const [expanded, setExpanded] = useState(() => new Set());
+  const autoExpanded = useRef(false);
+  const tree = useMemo(() => buildTree(cases), [cases]);
+  useEffect(() => {
+    // first non-empty load: open the top two directory levels so hierarchy is visible
+    if (autoExpanded.current || cases.length === 0) return;
+    autoExpanded.current = true;
+    const paths = new Set();
+    for (const c of cases) {
+      const parts = ((c.category || "").trim() || "未分类").split("/").map(x => x.trim()).filter(Boolean);
+      let p = "";
+      parts.forEach((part, i) => {
+        p = p ? `${p}/${part}` : part;
+        if (i < 2) paths.add(p);
+      });
+    }
+    setExpanded(paths);
+  }, [cases]);
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return cases;
+    return cases.filter(c =>
+      c.name.toLowerCase().includes(q) || (c.title || "").toLowerCase().includes(q)
+      || (c.category || "").toLowerCase().includes(q) || (c.tags || []).some(t => t.toLowerCase().includes(q)));
+  }, [cases, query]);
+  const view = useMemo(() => buildTree(filtered), [filtered, query]);
+
+  function toggle(path) {
+    setExpanded(prev => {
+      const next = new Set(prev);
+      if (next.has(path)) next.delete(path); else next.add(path);
+      return next;
+    });
+  }
+
+  function toggleCase(name) {
+    setSelected(prev => {
+      const next = new Set(prev);
+      if (next.has(name)) next.delete(name); else next.add(name);
+      return next;
+    });
+  }
+
+  function toggleNode(node) {
+    const names = collectCases(node).map(c => c.name);
+    setSelected(prev => {
+      const next = new Set(prev);
+      const allOn = names.every(n => next.has(n));
+      for (const n of names) { if (allOn) next.delete(n); else next.add(n); }
+      return next;
+    });
+  }
+
+  function nodeState(node) {
+    const names = collectCases(node).map(c => c.name);
+    if (!names.length) return "none";
+    const on = names.filter(n => selected.has(n)).length;
+    if (on === 0) return "none";
+    if (on === names.length) return "all";
+    return "partial";
+  }
+
+  function renderNode(node, depth, isRoot = false) {
+    const isOpen = isRoot || expanded.has(node.path) || query.trim().length > 0;
+    const state = nodeState(node);
+    const childCount = collectCases(node).length;
+    return (
+      <div key={node.path || "__root__"}>
+        {!isRoot && (
+          <div className="group flex items-center gap-1 rounded px-1.5 py-1 text-[12px] hover:bg-gray-50"
+               style={{ paddingLeft: 4 + depth * 12 }}>
+            <button onClick={() => toggle(node.path)} className="flex-none rounded p-0.5 text-gray-400 hover:text-gray-700">
+              {isOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+            </button>
+            <button onClick={() => toggleNode(node)} title="全选/取消该目录"
+              className="flex-none rounded p-0.5 text-gray-400 hover:text-[var(--accent)]">
+              {state === "all" ? <CheckSquare size={12} className="text-[var(--accent)]" />
+                : state === "partial" ? <span className="inline-block h-3 w-3 rounded-sm border border-[var(--accent)] bg-[var(--accent-soft)]" />
+                : <Square size={12} />}
+            </button>
+            <button onClick={() => toggle(node.path)} className="flex min-w-0 flex-1 items-center gap-1 text-left">
+              {isOpen ? <FolderOpen size={13} className="flex-none text-[var(--accent)]" />
+                : <Folder size={13} className="flex-none text-amber-500" />}
+              <span className="truncate font-medium text-gray-700">{node.name}</span>
+              <span className="ml-auto flex-none text-[10px] text-gray-400">{childCount}</span>
+            </button>
+          </div>
+        )}
+        {(isRoot || isOpen) && (
+          <div>
+            {(node.children || []).map(ch => renderNode(ch, isRoot ? 0 : depth + 1))}
+            {(node.cases || []).map(c => (
+              <label key={c.name} title={`${c.title || ""}${c.tags?.length ? " · " + c.tags.join(",") : ""}`}
+                className={`flex cursor-pointer items-center gap-1.5 rounded px-1.5 py-1 text-[12px] ${
+                  selected.has(c.name) ? "bg-[var(--accent-soft)]" : "hover:bg-gray-50"}`}
+                style={{ paddingLeft: 8 + (isRoot ? 0 : depth + 1) * 12 }}>
+                <input type="checkbox" checked={selected.has(c.name)} onChange={() => toggleCase(c.name)} className="flex-none" />
+                <FileCode2 size={12} className="flex-none text-gray-400" />
+                <span className="min-w-0 flex-1">
+                  <span className="mono block truncate">{c.name}</span>
+                  <span className="block truncate text-[10px] text-gray-400">{c.title}</span>
+                </span>
+              </label>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  const total = cases.length;
+  const selectedCount = selected.size;
+  return (
+    <div className="flex min-h-0 flex-col">
+      <div className="relative mb-2">
+        <Search size={13} className="absolute left-2.5 top-2.5 text-gray-400" />
+        <input value={query} onChange={e => setQuery(e.target.value)}
+          placeholder="搜索用例 / 目录 / 标签"
+          className="w-full rounded-md border border-[var(--border)] py-1.5 pl-8 pr-2.5 text-[12px] outline-none focus:border-[var(--accent)]" />
+      </div>
+      <div className="mb-2 flex items-center gap-1.5">
+        <Btn className="flex-1 !px-2 !py-1 !text-[12px]" onClick={() => {
+          const all = selected.size === cases.length && cases.length > 0;
+          setSelected(all ? new Set() : new Set(cases.map(c => c.name)));
+        }}><CheckSquare size={12} /> {selected.size === cases.length && cases.length > 0 ? "取消全选" : "全选"}</Btn>
+        <Btn variant="primary" className="flex-1 !px-2 !py-1 !text-[12px]"
+          disabled={disabledRun || selectedCount === 0}
+          onClick={() => onRunSelected([...selected])}>运行选中 ({selectedCount})</Btn>
+      </div>
+      <div className="mb-1 flex items-center justify-between px-1 text-[11px] text-gray-400">
+        <span>用例目录 · 共 {total} 个</span>
+        <span>{selectedCount} 已选</span>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto rounded-md border border-[var(--border)] p-1">
+        {total === 0 && <div className="p-2 text-[12px] text-gray-400">没有匹配的用例</div>}
+        {renderNode(view, 0, true)}
+      </div>
+    </div>
+  );
+}

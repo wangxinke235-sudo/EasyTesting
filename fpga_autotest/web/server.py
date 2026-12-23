@@ -860,7 +860,8 @@ def _make_handler(service: AgentService):
                     all_cases = case_registry.ALL_CASES
                 self._send_json([
                     {"name": c.name, "title": c.title, "tags": list(c.tags),
-                     "description": getattr(c, "description", "")}
+                     "description": getattr(c, "description", ""),
+                     "category": getattr(c, "category", "") or ""}
                     for c in all_cases
                 ])
                 return

@@ -6,6 +6,7 @@ import ChatPanel from "./components/ChatPanel";
 import CaseDetail from "./components/CaseDetail";
 import KnowledgeView from "./components/KnowledgeView";
 import PlatformView from "./components/PlatformView";
+import CaseTree from "./components/CaseTree";
 import SettingsModal from "./components/SettingsModal";
 
 export default function App() {
@@ -186,7 +187,8 @@ export default function App() {
       </header>
 
       {/* Left sidebar */}
-      <aside className="flex min-h-0 flex-col overflow-y-auto border-r border-[var(--border)] bg-white p-3">
+      <aside className="flex min-h-0 flex-col overflow-hidden border-r border-[var(--border)] bg-white p-3">
+        <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mb-2 flex items-center gap-1 rounded-lg bg-gray-100 p-1">
           {[
             ["runs", "运行", History],
@@ -220,47 +222,26 @@ export default function App() {
           ))}
         </div>
 
-        <SectionTitle>启动新运行</SectionTitle>
-        <div className="mb-2 flex items-center justify-between gap-2">
-          {activeEnvId ? (
-            <span className="truncate text-[11px] text-gray-500" title="运行将使用当前环境配置">
-              环境：<strong className="text-gray-700">{environments.find(e => e.id === activeEnvId)?.name || activeEnvId}</strong>
-            </span>
-          ) : (
-            <label className="flex items-center gap-1.5 text-[12px] text-gray-600">
-              <input type="checkbox" checked={sim} onChange={(e) => setSim(e.target.checked)} /> 模拟器
-            </label>
-          )}
-          <div className="flex gap-1.5">
-            <Btn onClick={() => {
-              const all = selectedCases.size === cases.length && cases.length > 0;
-              setSelectedCases(all ? new Set() : new Set(cases.map(c => c.name)));
-            }} title="全选/取消">
-              <CheckSquare size={12} /> {selectedCases.size === cases.length && cases.length > 0 ? "取消" : "全选"}
-            </Btn>
+        <SectionTitle>用例与执行</SectionTitle>
+        {activeEnvId ? (
+          <div className="mb-2 truncate text-[11px] text-gray-500" title="运行将使用当前环境配置">
+            环境：<strong className="text-gray-700">{environments.find(e => e.id === activeEnvId)?.name || activeEnvId}</strong>
           </div>
-        </div>
-        <div className="mb-2 max-h-56 space-y-0.5 overflow-y-auto rounded-md border border-[var(--border)] p-1">
-          {cases.map(c => (
-            <label key={c.name} className="flex cursor-pointer items-center gap-2 rounded px-1.5 py-1 text-[12px] hover:bg-gray-50">
-              <input type="checkbox" checked={selectedCases.has(c.name)}
-                onChange={(e) => {
-                  setSelectedCases(prev => {
-                    const next = new Set(prev);
-                    if (e.target.checked) next.add(c.name); else next.delete(c.name);
-                    return next;
-                  });
-                }} />
-              <span className="mono truncate">{c.name}</span>
-            </label>
-          ))}
+        ) : (
+          <label className="mb-2 flex items-center gap-1.5 text-[12px] text-gray-600">
+            <input type="checkbox" checked={sim} onChange={(e) => setSim(e.target.checked)} /> 模拟器
+          </label>
+        )}
+        <div className="mb-4 min-h-[260px] flex-1">
+          <CaseTree
+            cases={cases}
+            selected={selectedCases}
+            setSelected={setSelectedCases}
+            disabledRun={!!(runData && !runData.run.finished_at)}
+            onRunSelected={(names) => startRun(names)}
+          />
         </div>
         <div className="mb-4 flex gap-1.5">
-          <Btn variant="primary" className="flex-1" onClick={() => {
-            const picked = [...selectedCases];
-            if (!picked.length) { alert("请先勾选用例"); return; }
-            startRun(picked);
-          }}><Play size={12} /> 运行选中</Btn>
           <Btn onClick={() => startRun(null)} className="flex-1">全部用例</Btn>
         </div>
 
@@ -279,6 +260,7 @@ export default function App() {
               {h.base && <div className="mono mt-0.5 text-gray-400">base={h.base}{h.offset ? ` offset=${h.offset}` : ""}</div>}
             </div>
           ))}
+        </div>
         </div>
       </aside>
 

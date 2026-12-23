@@ -133,6 +133,11 @@ class SimState:
 
     def reset(self) -> None:
         self.cores = [PpuCore() for _ in range(self.core_count)]
+        # DPM counters / TCXO latch advance on each dpm command read
+        self.dpm_tcxo = 0
+        self.dpm_sta_acc = [0x1000] * self.core_count
+        self.dpm_dyn_acc = [0x2000] * self.core_count
+        self.dpm_totalpwr = 0x300
         self.other_regs: dict[int, int] = {}
         self.mem: dict[int, int] = {}
         self.didt: list[list[int]] = [[0] * 6 for _ in range(max(16, self.core_count))]
