@@ -96,8 +96,14 @@ async def test_standalone_bundle_runs_case_against_simulator(tmp_path: Path) -> 
         reg = project.load_cases()
         assert [c.name for c in reg.cases] == ["EXPORT_SMOKE_001"]
 
-        bundle = tmp_path / "standalone.py"
-        export_python(reg.cases, bundle, project=project)
+        out_dir = tmp_path / "standalone"
+        export_python(reg.cases, out_dir, project=project)
+        # layout: shared runtime + utils + one script per case
+        assert (out_dir / "swarmtest_runtime.py").is_file()
+        assert (out_dir / "swarmtest_utils.py").is_file()
+        case_script = out_dir / "EXPORT_SMOKE_001.py"
+        assert case_script.is_file()
+        assert "EXPORT_SMOKE_001" not in (out_dir / "swarmtest_runtime.py").read_text(encoding="utf-8")
 
         cfg = {
             "dut_id": "EXPORT-SIM",
@@ -118,8 +124,8 @@ async def test_standalone_bundle_runs_case_against_simulator(tmp_path: Path) -> 
         env["PYTHONNOUSERSITE"] = "1"
         report = tmp_path / "report.json"
         proc = subprocess.run(
-            [str(VENV_PY), str(bundle), "--config", str(cfg_path),
-             "--case", "EXPORT_SMOKE_001", "--report", str(report),
+            [str(VENV_PY), str(case_script), "--config", str(cfg_path),
+             "--report", str(report),
              "--log-dir", str(tmp_path / "runs")],
             cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120,
         )
@@ -133,7 +139,7 @@ async def test_standalone_bundle_runs_case_against_simulator(tmp_path: Path) -> 
         assert data["results"][0]["checks"]["failed"] == 0
 
         # --list works without any target
-        proc2 = subprocess.run([str(VENV_PY), str(bundle), "--list"],
+        proc2 = subprocess.run([str(VENV_PY), str(case_script), "--list"],
                                cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
         assert proc2.returncode == 0
         assert "EXPORT_SMOKE_001" in proc2.stdout

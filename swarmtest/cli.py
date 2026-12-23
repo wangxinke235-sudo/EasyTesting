@@ -109,15 +109,18 @@ def _export(args: argparse.Namespace) -> int:
     fmt = args.format
     if fmt == "python":
         fmt = "py"
-    if not args.out:
-        out = Path("exports") / (f"cases_export.xlsx" if fmt == "xlsx" else "cases_standalone.py")
-    else:
-        out = Path(args.out)
     if fmt == "xlsx":
+        out = Path(args.out) if args.out else Path("exports") / "cases_export.xlsx"
         path = export_excel(cases, out, project=project, form_path=args.form)
-    else:
-        path = export_python(cases, out, project=project)
-    print(f"Exported {len(cases)} case(s) -> {path}")
+        print(f"Exported {len(cases)} case(s) -> {path}")
+        return 0
+    # python: per-case scripts into a directory (default exports/cases_standalone)
+    out_dir = Path(args.out) if args.out else Path("exports") / "cases_standalone"
+    out_path = export_python(cases, out_dir, project=project)
+    scripts = sorted(p.name for p in out_path.glob("*.py"))
+    print(f"Exported {len(cases)} case(s) -> {out_path}/")
+    print(f"  shared: swarmtest_runtime.py, swarmtest_utils.py")
+    print(f"  cases:  {', '.join(s for s in scripts if s not in ('swarmtest_runtime.py', 'swarmtest_utils.py'))}")
     return 0
 
 
@@ -154,7 +157,7 @@ def main(argv: list[str] | None = None) -> int:
                           help="export format (default: xlsx)")
     p_export.add_argument("--cases", nargs="*", default=None, help="case names; default: all project cases")
     p_export.add_argument("--form", default=None, help="form source for 21-column rows (.xlsx or .json); default: forms/ in project")
-    p_export.add_argument("--out", default=None, help="output file (default: exports/cases_export.xlsx or cases_standalone.py)")
+    p_export.add_argument("--out", default=None, help="xlsx: output file; python: output directory (default: exports/cases_export.xlsx or exports/cases_standalone)")
     p_export.set_defaults(func=_export)
 
     p_build = sub.add_parser("build", help="build the 1650L_1920 firmware")

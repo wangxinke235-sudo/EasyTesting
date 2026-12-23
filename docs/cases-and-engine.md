@@ -87,17 +87,30 @@ swarmtest export --format xlsx --form 表单.xlsx          # 指定表单源（.
 ### 独立 Python 执行脚本（脱离平台运行）
 
 ```bash
-swarmtest export --format python --out cases_standalone.py
-# 在目标机器上（无需安装 swarmtest 包）：
-python cases_standalone.py --list
-python cases_standalone.py --config project_config.json --case AMU_001 --report report.json
-python cases_standalone.py --ipu-host 10.x.x.x --ipu-port 2323   # 简化 telnet 目标
+swarmtest export --format python --out exports/cases_standalone
+# 产物为目录：每个用例一个脚本 + 共享运行时/工具
+#   exports/cases_standalone/
+#     swarmtest_runtime.py    # 共享运行时（兼容层/基类/reg_info 数据内嵌）
+#     swarmtest_utils.py      # 共享工具（config 快捷方式、run_cases、报告）
+#     AMU_001.py              # 每个用例一条脚本，各自可独立运行
+#     DPMP_004.py
+#     ...
+
+# 在目标机器上（无需安装 swarmtest 包；runtime/utils 与用例脚本同目录）：
+python AMU_001.py --config project_config.json --report report.json
+python AMU_001.py --ipu-host 10.x.x.x --ipu-port 2323   # 简化 telnet 目标
+python AMU_001.py --list                                # 查看内嵌用例
 ```
 
-- 单文件内嵌：原始生成用例源码、`iautos_compat.py`、用例基类、运行时适配层、
-  以及用例引用的 `iautos_data/reg_info/*.json`（zlib+base64，运行时解包到临时目录）。
+- 每个用例脚本内嵌自身用例源码，运行时注入共享 runtime 后执行；
+  `iautos_compat.py`、用例基类、`iautos_data/reg_info/*.json`（zlib+base64，运行时解包
+  到临时目录）内嵌在共享 `swarmtest_runtime.py`，用例脚本之间零重复。
 - 不重写业务代码：运行时在 `sys.modules` 预置最小 `swarmtest.*` 兼容模块，
   兼容层与用例源码保持原样。
+- `swarmtest_utils.py` 提供 `quick_config(host, port)` / `load_config(path)` /
+  `run_cases(...)`，可按需组合多个用例脚本批量执行。
 - 依赖：Python 3.10+；telnet 目标需 `pip install telnetlib3`，SSH 目标需 `asyncssh`。
 - 每个用例独立 setup/run/teardown，输出逐用例 PASS/FAIL/检查点统计，非零退出码表示存在失败。
 - 模拟器配置（`sim`）在导出脚本中始终禁用：该脚本面向真实 telnet/SSH 目标。
+- Web 工作台「导出 Python」按钮下载的是上述目录的 zip 包
+  （`GET /api/export/python?cases=A,B`）。

@@ -155,9 +155,16 @@ def test_web_export_endpoints(tmp_path: Path) -> None:
 
         r2 = s.get(f"{base}/api/export/python?cases=AMU_001", timeout=5)
         assert r2.status_code == 200
-        assert "_EXPORTED_COMPAT_SOURCE" in r2.text
-        assert "_standalone_main" in r2.text
-        assert "AMU_001" in r2.text
+        assert r2.headers["Content-Disposition"].endswith('.zip"')
+        import io as _io
+        import zipfile as _zip
+        zf = _zip.ZipFile(_io.BytesIO(r2.content))
+        names = zf.namelist()
+        assert "AMU_001.py" in names
+        assert "swarmtest_runtime.py" in names
+        assert "swarmtest_utils.py" in names
+        assert "_EXPORTED_COMPAT_SOURCE" in zf.read("swarmtest_runtime.py").decode("utf-8")
+        zf.close()
 
         r3 = s.get(f"{base}/api/export/excel?cases=NOPE_999", timeout=5)
         assert r3.status_code == 404
