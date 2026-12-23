@@ -1043,24 +1043,21 @@ def test_project_settings_api_and_legacy_migration(tmp_path: Path,
         saved = s.put(f"{base}/api/project/settings", timeout=5, json={
             "firmware": {"defconfig": "new_defconfig", "skip_build": True},
             "run_policy": {"timeout_s": 45, "retries": 2, "auto_diagnose": False,
-                           "tags": ["smoke", "dpm"], "run_prefix": "nightly"},
+                           "tags": ["smoke", "dpm"]},
         }).json()
         assert saved["firmware"]["defconfig"] == "new_defconfig"
         assert saved["firmware"]["repo_dir"] == "../fw"  # untouched field preserved
         assert saved["run_policy"] == {"timeout_s": 45, "retries": 2,
-                                       "auto_diagnose": False, "tags": ["smoke", "dpm"],
-                                       "run_prefix": "nightly"}
+                                       "auto_diagnose": False, "tags": ["smoke", "dpm"]}
         # persisted in project config.json and live service config
         on_disk = json.loads((proj_root / "config.json").read_text(encoding="utf-8"))
         assert on_disk["firmware"]["defconfig"] == "new_defconfig"
         assert on_disk["run_policy"]["retries"] == 2
-        assert on_disk["run_policy"]["run_prefix"] == "nightly"
         assert service.config.run_policy["timeout_s"] == 45
-        assert service.config.run_policy["run_prefix"] == "nightly"
 
-        # POST /api/agent/run uses project run_prefix in the run id (single underscores)
+        # POST /api/agent/run binds the prefix to this run (single underscores in the id)
         started = s.post(f"{base}/api/agent/run", timeout=5,
-                         json={"cases": ["LOCAL_STATUS"]}).json()
+                         json={"cases": ["LOCAL_STATUS"], "prefix": "nightly"}).json()
         assert started["run_id"].startswith("nightly_")
         assert "__" not in started["run_id"]
         for _ in range(50):

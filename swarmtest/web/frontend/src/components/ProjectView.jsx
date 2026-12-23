@@ -10,7 +10,7 @@ const EMPTY = {
     remote_dir: "", remote_name: "", load_command: "", verify_command: "",
     load_timeout: 120, verify_expect: "",
   },
-  run_policy: { timeout_s: 0, retries: 0, auto_diagnose: true, tags: [], run_prefix: "" },
+  run_policy: { timeout_s: 0, retries: 0, auto_diagnose: true, tags: [] },
 };
 
 export default function ProjectView() {
@@ -56,7 +56,6 @@ export default function ProjectView() {
           tags: typeof form.run_policy.tags === "string"
             ? form.run_policy.tags.split(/[,，]/).map(s => s.trim()).filter(Boolean)
             : (form.run_policy.tags || []),
-          run_prefix: (form.run_policy.run_prefix || "").trim(),
         },
       };
       const res = await api("/api/project/settings", {
@@ -159,13 +158,6 @@ export default function ProjectView() {
                 <input value={form.run_policy.tags ?? ""}
                   onChange={e => setPolicy("tags", e.target.value)}
                   placeholder="smoke, regression"
-                  className="mono w-full rounded-md border border-[var(--border)] px-2.5 py-1.5 text-[12px] outline-none focus:border-[var(--accent)]" />
-              </label>
-              <label className="col-span-3 block">
-                <span className="mb-1 block text-[12px] text-gray-500">运行记录前缀（留空=agent；格式：前缀_UTC时间_随机串）</span>
-                <input value={form.run_policy.run_prefix ?? ""}
-                  onChange={e => setPolicy("run_prefix", e.target.value)}
-                  placeholder="agent"
                   className="mono w-full rounded-md border border-[var(--border)] px-2.5 py-1.5 text-[12px] outline-none focus:border-[var(--accent)]" />
               </label>
             </div>

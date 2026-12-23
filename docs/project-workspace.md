@@ -84,9 +84,10 @@ workspace/projects/<project>/
   `workspace/projects/<project>/config.json`，所有环境共用：
   - `GET /api/project/settings` 返回项目固件、运行策略与生效值；
   - `PUT /api/project/settings` 修改并写回 `config.json`，同时同步到当前服务的 `PlatformConfig`；
-  - Web 侧栏“项目”页可编辑固件仓库/defconfig/产物/烧写命令与单用例超时/重试/自动诊断/默认标签/运行记录前缀；
-    `run_prefix` 写入 `run_policy`（默认留空即 `agent`），运行记录 ID 格式为 `<prefix>_<UTC yyyymmddTHHMMSS>_<6位hex>`（单下划线分隔）；
-    CLI 可用 `swarmtest agent run --run-prefix <prefix>` 覆盖，`--run-id` 仍可直接指定完整 ID。
+  - Web 侧栏“项目”页可编辑固件仓库/defconfig/产物/烧写命令与单用例超时/重试/自动诊断/默认标签；
+  - 运行记录前缀是**单次运行级**选项：Web 点击“运行选中”弹出启动对话框，可选择执行平台（环境/模拟器）、
+    填写本次运行前缀并查看选中用例总览；CLI 用 `swarmtest agent run --run-prefix <prefix>`，
+    `--run-id` 仍可直接指定完整 ID。运行记录 ID 格式为 `<prefix>_<UTC yyyymmddTHHMMSS>_<6位hex>`（单下划线分隔，前缀留空=agent）。
   - 运行策略由执行引擎应用：`timeout_s` 覆盖用例默认超时（0=用例自身 `timeout`），
     `retries` 为失败重试次数（用例级 `case_options` 优先），`auto_diagnose=false` 跳过失败自动诊断。
   - 旧环境文件若带有 `firmware`/`run_policy` 字段，会在服务启动时自动迁移到项目 `config.json`
