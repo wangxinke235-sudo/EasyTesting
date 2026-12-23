@@ -159,6 +159,8 @@ def main(argv: list[str] | None = None) -> int:
     p_agent_run.add_argument("--knowledge", default=None, help="knowledge directory")
     p_agent_run.add_argument("--out", default=None, help="agent data dir (default: var/agent)")
     p_agent_run.add_argument("--run-id", default=None)
+    p_agent_run.add_argument("--run-prefix", default=None,
+                             help="custom run id prefix (default: run_policy.run_prefix or 'agent')")
     p_agent_run.set_defaults(func=lambda a: asyncio.run(_agent_run(a)))
     p_agent_runs = agent_sub.add_parser("runs", help="list agent runs")
     p_agent_runs.add_argument("--out", default=None)
@@ -298,7 +300,8 @@ async def _agent_run(args: argparse.Namespace) -> int:
         cases = [c for c in cases if args.tag in c.tags]
     out_dir = Path(args.out) if args.out else Path("var") / "agent"
     store = AgentStore(out_dir / "agent.db")
-    run_id = args.run_id or new_agent_run_id()
+    run_id = args.run_id or new_agent_run_id(
+        getattr(args, "run_prefix", None) or (cfg.run_policy or {}).get("run_prefix") or None)
     knowledge_dir = args.knowledge
     if not knowledge_dir:
         try:

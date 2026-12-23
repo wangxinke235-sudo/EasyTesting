@@ -1043,17 +1043,31 @@ def test_project_settings_api_and_legacy_migration(tmp_path: Path,
         saved = s.put(f"{base}/api/project/settings", timeout=5, json={
             "firmware": {"defconfig": "new_defconfig", "skip_build": True},
             "run_policy": {"timeout_s": 45, "retries": 2, "auto_diagnose": False,
-                           "tags": ["smoke", "dpm"]},
+                           "tags": ["smoke", "dpm"], "run_prefix": "nightly"},
         }).json()
         assert saved["firmware"]["defconfig"] == "new_defconfig"
         assert saved["firmware"]["repo_dir"] == "../fw"  # untouched field preserved
         assert saved["run_policy"] == {"timeout_s": 45, "retries": 2,
-                                       "auto_diagnose": False, "tags": ["smoke", "dpm"]}
+                                       "auto_diagnose": False, "tags": ["smoke", "dpm"],
+                                       "run_prefix": "nightly"}
         # persisted in project config.json and live service config
         on_disk = json.loads((proj_root / "config.json").read_text(encoding="utf-8"))
         assert on_disk["firmware"]["defconfig"] == "new_defconfig"
         assert on_disk["run_policy"]["retries"] == 2
+        assert on_disk["run_policy"]["run_prefix"] == "nightly"
         assert service.config.run_policy["timeout_s"] == 45
+        assert service.config.run_policy["run_prefix"] == "nightly"
+
+        # POST /api/agent/run uses project run_prefix in the run id (single underscores)
+        started = s.post(f"{base}/api/agent/run", timeout=5,
+                         json={"cases": ["LOCAL_STATUS"]}).json()
+        assert started["run_id"].startswith("nightly_")
+        assert "__" not in started["run_id"]
+        for _ in range(50):
+            r = s.get(f"{base}/api/agent/runs/{started['run_id']}", timeout=5).json()["run"]
+            if r.get("finished_at"):
+                break
+            time.sleep(0.1)
 
         # environments no longer own firmware/run_policy
         store = EnvironmentStore(proj_root, "demo")
@@ -1121,3 +1135,15 @@ async def test_engine_applies_project_run_policy(tmp_path: Path) -> None:
         assert res2.attempts == 3 and res2.status == "failed"
     finally:
         engine2.close()
+
+
+def test_new_agent_run_id_format_and_prefix() -> None:
+    from swarmtest.agent.store import new_agent_run_id
+    import re
+
+    rid = new_agent_run_id()
+    assert re.fullmatch(r"agent_\d{8}T\d{6}_[0-9a-f]{6}", rid), rid
+    assert "__" not in rid
+    custom = new_agent_run_id("nightly-burn")
+    assert re.fullmatch(r"nightly-burn_\d{8}T\d{6}_[0-9a-f]{6}", custom), custom
+    assert new_agent_run_id("  ").startswith("agent_")

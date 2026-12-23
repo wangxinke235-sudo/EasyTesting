@@ -20,8 +20,19 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def new_agent_run_id() -> str:
-    return "agent__" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S") + "__" + uuid.uuid4().hex[:6]
+def _clean_run_prefix(prefix: str | None, default: str = "agent") -> str:
+    """Sanitize a custom run-id prefix: keep alnum . _ -; empty falls back to default."""
+    raw = str(prefix or "").strip().strip("_-")
+    if not raw:
+        return default
+    out = "".join(c if (c.isalnum() or c in "._-") else "-" for c in raw).strip("._-")
+    return out or default
+
+
+def new_agent_run_id(prefix: str | None = None) -> str:
+    """Run id: `<prefix>_<UTC yyyymmddTHHMMSS>_<6位hex>` (single underscore separators)."""
+    clean = _clean_run_prefix(prefix)
+    return f"{clean}_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')}_{uuid.uuid4().hex[:6]}"
 
 
 def _dumps(value: Any) -> str:

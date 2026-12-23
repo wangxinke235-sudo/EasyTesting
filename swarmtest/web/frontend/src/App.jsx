@@ -248,9 +248,6 @@ export default function App() {
             onOpenCase={(name) => { setCaseDetailName(name); setView("runs"); }}
           />
         </div>
-        <div className="mb-4 flex gap-1.5">
-          <Btn onClick={() => startRun(null)} className="flex-1">全部用例</Btn>
-        </div>
 
         <SectionTitle>知识库检索</SectionTitle>
         <div className="relative">

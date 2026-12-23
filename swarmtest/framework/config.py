@@ -76,7 +76,7 @@ class PlatformConfig:
 
 
 def default_run_policy() -> dict[str, Any]:
-    return {"timeout_s": 0, "retries": 0, "auto_diagnose": True, "tags": []}
+    return {"timeout_s": 0, "retries": 0, "auto_diagnose": True, "tags": [], "run_prefix": ""}
 
 
 def normalize_run_policy(value: Any) -> dict[str, Any]:
@@ -98,4 +98,7 @@ def normalize_run_policy(value: Any) -> dict[str, Any]:
         tags = [t.strip() for t in tags.replace("，", ",").split(",") if t.strip()]
     if isinstance(tags, list):
         out["tags"] = [str(t).strip() for t in tags if str(t).strip()]
+    prefix = str(value.get("run_prefix", "") or "").strip()
+    out["run_prefix"] = "".join(
+        c if (c.isalnum() or c in "._-") else "-" for c in prefix).strip("._-")
     return out

@@ -619,7 +619,8 @@ class AgentService:
             cases = [by_name[n] for n in case_names]
         else:
             cases = list(all_cases)
-        run_id = new_agent_run_id()
+        prefix = (self.config.run_policy or {}).get("run_prefix") or ""
+        run_id = new_agent_run_id(prefix)
         # Pre-create the run row synchronously so clients polling
         # GET /api/agent/runs/<id> right after POST never race the worker thread.
         self.store.create_run(run_id, meta={"cases": [c.name for c in cases],
