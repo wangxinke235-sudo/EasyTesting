@@ -148,6 +148,24 @@ class SimState:
         self.loaded_image: dict[str, object] = {}
         self.pmc_scan_times = 0
         self._amu_tick = 0
+        # AP / Linux / BMC state modelled by the shared console simulator.
+        self.ap_files: set[str] = set()
+        self.ap_dirs: set[str] = {"/", "/test", "/opt", "/root", "/root/virt", "/usr", "/usr/lib64"}
+        self.ap_cwd: str = "/"
+        self.ap_cpu_online: dict[int, int] = {i: 1 for i in range(self.core_count)}
+        self.lpi_disable: dict[int, int] = {1: 0, 2: 0}
+        self.ap_mem: dict[int, int] = {}
+        self.vm_sockets: set[int] = set()
+        self.amu_event: list[str] = []
+        self.amu_type: str = "default"
+        self.amu_enabled: bool = True
+        self.x2stream_running: bool = False
+        self.core_suspended: set[int] = set()
+        self.secure_mem: dict[int, int] = {}
+        self.power_rails: dict[tuple[int, int], int] = {}
+        self.reg32_values: dict[int, int] = {}
+        self.ap_crashed: bool = False
+        self.uart_dead: bool = False
         # Optional firmware-bug emulation: PPU register offset -> (and_mask, or_mask).
         self.fault_masks: dict[int, tuple[int, int, str]] = {}
         self.fault_events: list[str] = []

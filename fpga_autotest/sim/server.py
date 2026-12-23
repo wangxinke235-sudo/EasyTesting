@@ -8,6 +8,9 @@ Output strings mirror LowPower/Kunpeng/1650_V200 (branch 1650L_1920/main):
 from __future__ import annotations
 
 import asyncio
+import fnmatch
+import posixpath
+import re
 import shlex
 import telnetlib3
 
@@ -26,6 +29,13 @@ TSENSOR_TOP = 0x04000000 + 0x03D00000
 TJ_MAX_NAMES = {
     0x9280: "BOT_UNCORE", 0x9284: "CPU", 0x9288: "TOP_UNCORE",
     0x928C: "AIC", 0x9290: "HBMPHY", 0x9294: "SIO", 0x9298: "HBM",
+}
+IPU_COMMANDS = {
+    "md", "mfill", "init", "pmc_scan", "temp", "cur_freq", "dpm_pwr",
+    "pmc_stat", "amu", "thermal", "inj", "dpm", "dfs", "alert", "didt",
+    "ppu", "pcu", "ufs", "wdg_starve", "ecc_inject", "x2stream_test",
+    "coco_press", "simctl", "int_inj", "int", "pmbus", "avsbus", "dvs",
+    "send", "sends", "djmem", "set", "try", "cpu", "power",
 }
 
 
@@ -101,6 +111,19 @@ class FirmwareSim:
         line = line.strip()
         if not line:
             return []
+        first = line.split(None, 1)[0]
+        if first == "md":
+            rest = line.split(None, 2)
+            ipu = not (len(rest) > 1 and rest[1] in ("-d", "-D"))
+        elif first == "mw":
+            ipu = False
+        else:
+            ipu = first in IPU_COMMANDS
+        if ipu:
+            return self._handle_ipu(line)
+        return self._handle_shell(line)
+
+    def _handle_ipu(self, line: str) -> list[str]:
         try:
             argv = shlex.split(line)
         except ValueError:
@@ -113,6 +136,368 @@ class FirmwareSim:
             return fn(args)
         except Exception as exc:  # keep console alive
             return [f"[ERR]sim '{cmd}' raised {type(exc).__name__}: {exc}"]
+
+    # ---- lightweight AP/Linux/RBOS shell ---------------------------------
+    @staticmethod
+    def _split_shell(line: str) -> list[str]:
+        """Split top-level &&, || and ; while respecting quotes and backticks."""
+        parts: list[str] = []
+        buf: list[str] = []
+        quote = ""
+        depth = 0
+        i = 0
+        while i < len(line):
+            ch = line[i]
+            if quote:
+                buf.append(ch)
+                if ch == quote:
+                    quote = ""
+                i += 1
+                continue
+            if ch in "'\"":
+                quote = ch
+                buf.append(ch)
+                i += 1
+                continue
+            if ch == "`":
+                quote = ch
+                buf.append(ch)
+                i += 1
+                continue
+            if ch == "(":
+                depth += 1
+            elif ch == ")" and depth:
+                depth -= 1
+            if depth == 0:
+                if ch == "&" and i + 1 < len(line) and line[i + 1] == "&":
+                    parts.append("".join(buf)); buf = []; i += 2; continue
+                if ch in "|;" and i + 1 < len(line) and line[i + 1] == "|":
+                    parts.append("".join(buf)); buf = []; i += 2; continue
+                if ch == ";":
+                    parts.append("".join(buf)); buf = []; i += 1; continue
+            buf.append(ch)
+            i += 1
+        parts.append("".join(buf))
+        return [p.strip() for p in parts if p.strip()]
+
+    @staticmethod
+    def _split_pipeline(line: str) -> list[str]:
+        parts: list[str] = []
+        buf: list[str] = []
+        quote = ""
+        i = 0
+        while i < len(line):
+            ch = line[i]
+            if quote:
+                buf.append(ch)
+                if ch == quote:
+                    quote = ""
+                i += 1
+                continue
+            if ch in "'\"`":
+                quote = ch
+                buf.append(ch)
+                i += 1
+                continue
+            if ch == "|" and not (i + 1 < len(line) and line[i + 1] == "|"):
+                parts.append("".join(buf)); buf = []; i += 1; continue
+            buf.append(ch)
+            i += 1
+        parts.append("".join(buf))
+        return [p.strip() for p in parts if p.strip()]
+
+    def _resolve(self, path: str) -> str:
+        path = path.strip().strip("'\"")
+        if not path:
+            return self.state.ap_cwd
+        if not path.startswith("/"):
+            path = posixpath.join(self.state.ap_cwd, path)
+        return posixpath.normpath(path)
+
+    def _handle_shell(self, line: str) -> list[str]:
+        line = line.strip()
+        if line.startswith("while "):
+            m = re.search(r"\bdo\b(.*?)(?:;\s*)?\bdone\b", line, re.S)
+            body = m.group(1).strip().rstrip("&") if m else ""
+            if body:
+                return self._handle_shell(body)
+            return []
+        if line.startswith("(") and line.endswith(")") or (line.startswith("(") and line.endswith(") &")):
+            inner = line.strip("() ").rstrip("&").strip()
+            return self._handle_shell(inner) if inner else []
+        line = re.sub(r"\s*&\s*$", "", line)
+        out: list[str] = []
+        for part in self._split_shell(line):
+            out.extend(self._handle_shell_pipeline(part))
+        return out
+
+    def _handle_shell_pipeline(self, part: str) -> list[str]:
+        parts = self._split_pipeline(part)
+        if len(parts) > 1:
+            joined = " | ".join(parts)
+            if "ps" in parts[0] and "wc -l" in joined:
+                return ["0"]
+            if "cpuinfo" in joined and "wc -l" in joined:
+                return [str(self.state.core_count)]
+            if "cpuidle" in joined and "usage" in joined:
+                return ["0"] * self.state.core_count
+            if parts[0].startswith("echo ") and "tee" in parts[1]:
+                val = parts[0][5:].strip().strip("'\"")
+                dest = parts[1].split()[-1]
+                self._apply_write_dest(dest, val)
+                return [val]
+            if "cat" in parts[0] and "wc -l" in joined:
+                return [str(len(self._shell_simple(parts[0])))]
+            return []
+        return self._shell_simple(parts[0])
+
+    def _apply_write_dest(self, dest: str, val: str) -> None:
+        dest = dest.strip().strip("'\"")
+        if "/cpu" in dest and dest.endswith("/online"):
+            mt = re.search(r"cpu(?:\*|\d+)/online$", dest)
+            if mt and dest.endswith("cpu*/online"):
+                for cid in self.state.ap_cpu_online:
+                    self.state.ap_cpu_online[cid] = _dec(val)
+            else:
+                m = re.search(r"cpu(\d+)/online", dest)
+                if m:
+                    self.state.ap_cpu_online[_dec(m.group(1))] = _dec(val)
+        elif "cpuidle/state" in dest and dest.endswith("/disable"):
+            m = re.search(r"cpuidle/state(\d+)/disable", dest)
+            if m:
+                self.state.lpi_disable[_dec(m.group(1))] = _dec(val)
+        elif dest.endswith("/proc/sysrq-trigger"):
+            if val.strip() == "c":
+                self.state.ap_crashed = True
+        elif dest.startswith("/") and not dest.startswith("/sys") and not dest.startswith("/proc"):
+            path = self._resolve(dest)
+            self.state.ap_files.add(path)
+
+    def _shell_simple(self, cmd: str) -> list[str]:
+        cmd = cmd.strip()
+        if not cmd:
+            return []
+        # Redirection: evaluate LHS output, then apply to destination.
+        quote = ""
+        redir = None
+        for i, ch in enumerate(cmd):
+            if quote:
+                if ch == quote:
+                    quote = ""
+                continue
+            if ch in "'\"`":
+                quote = ch
+                continue
+            if ch == ">":
+                j = i + 1
+                if j < len(cmd) and cmd[j] == ">":
+                    j += 1
+                dest = cmd[j:].strip().split()[0] if cmd[j:].strip() else ""
+                if dest and not dest.startswith("&"):
+                    redir = (cmd[:i].strip(), dest)
+                break
+        if redir is not None:
+            lhs, dest = redir
+            lines = self._shell_simple(lhs) if lhs else []
+            self._apply_write_dest(dest, " ".join(lines).strip())
+            return []
+        # Backtick command substitution used in echo/tee logging.
+        if "`" in cmd:
+            cmd = re.sub(r"`cat\s+[^`]*cpuidle[^`]*usage[^`]*`", "0", cmd)
+            cmd = re.sub(r"`[^`]*`", "", cmd)
+        try:
+            argv = shlex.split(cmd)
+        except ValueError:
+            argv = cmd.split()
+        if not argv:
+            return []
+        op, a = argv[0], argv[1:]
+        if op in ("cd",):
+            if a:
+                path = self._resolve(a[-1])
+                self.state.ap_dirs.add(path)
+                self.state.ap_cwd = path
+            return []
+        if op in ("mkdir",):
+            for tok in a:
+                if tok.startswith("-"):
+                    continue
+                p = self._resolve(tok)
+                self.state.ap_dirs.add(p)
+                parent = posixpath.dirname(p)
+                while parent and parent not in self.state.ap_dirs:
+                    self.state.ap_dirs.add(parent)
+                    if parent == "/":
+                        break
+                    parent = posixpath.dirname(parent)
+            return []
+        if op in ("touch",):
+            for tok in a:
+                if tok.startswith("-"):
+                    continue
+                self.state.ap_files.add(self._resolve(tok))
+            return []
+        if op in ("ls",):
+            paths = [t for t in a if not t.startswith("-")]
+            if not paths:
+                return ["test", "opt", "root", "usr", "usr"]
+            path_tok = paths[-1]
+            if any(ch in path_tok for ch in "*?["):
+                p = self._resolve(path_tok)
+                return sorted(f for f in self.state.ap_files if fnmatch.fnmatchcase(f, p))
+            p = self._resolve(path_tok)
+            if p in self.state.ap_files or p in self.state.ap_dirs:
+                return [posixpath.basename(p) or "/"]
+            if "/proc/" in p or "/sys/" in p:
+                return []
+            return [f"ls: cannot access '{path_tok}': No such file or directory"]
+        if op in ("ftpget",):
+            # ftpget -u user -p pass host file
+            pos: list[str] = []
+            i = 0
+            while i < len(a):
+                if a[i] in ("-u", "-p"):
+                    i += 2
+                    continue
+                if a[i].startswith("-"):
+                    i += 1
+                    continue
+                pos.append(a[i]); i += 1
+            if len(pos) >= 2:
+                name = pos[-1]
+                self.state.ap_files.add(self._resolve(name))
+                for parent in self.state.ap_dirs:
+                    pass
+                self.state.ap_dirs.add(posixpath.dirname(self._resolve(name)))
+            return []
+        if op in ("mv",):
+            args = [t for t in a if not t.startswith("-")]
+            if len(args) >= 2:
+                src, dst = self._resolve(args[0]), self._resolve(args[1])
+                if src in self.state.ap_files:
+                    self.state.ap_files.discard(src)
+                    self.state.ap_files.add(dst)
+                elif src in self.state.ap_dirs:
+                    self.state.ap_dirs.discard(src)
+                    self.state.ap_dirs.add(dst)
+                else:
+                    self.state.ap_files.add(dst)
+            return []
+        if op in ("rm",):
+            args = [t for t in a if not t.startswith("-")]
+            for tok in args:
+                p = self._resolve(tok)
+                if any(ch in tok for ch in "*?["):
+                    self.state.ap_files = {f for f in self.state.ap_files
+                                           if not fnmatch.fnmatchcase(f, p)}
+                else:
+                    self.state.ap_files.discard(p)
+                    self.state.ap_dirs.discard(p)
+            return []
+        if op in ("cat",):
+            out: list[str] = []
+            for tok in a:
+                p = self._resolve(tok)
+                if "cpuidle" in p and "usage" in p:
+                    out.extend(["0"] * self.state.core_count)
+                elif p == "/proc/cpuinfo":
+                    for i in range(self.state.core_count):
+                        out.extend([f"processor\t: {i}", ""])
+                elif p == "/etc/group":
+                    out.append("root:x:0:")
+                elif p.endswith("/online"):
+                    out.extend(str(v) for v in self.state.ap_cpu_online.values())
+                elif p in self.state.ap_files:
+                    out.append("")
+            return out
+        if op in ("echo",):
+            vals = [t for t in a if t not in ("-e", "-n", "-ne", "-en")]
+            return [" ".join(vals)]
+        if op in ("devmem",):
+            return self._shell_devmem(a)
+        if op in ("mw", "md") and a and a[0] in ("-d", "-D"):
+            return self._shell_secure_mem(op, a[1:])
+        if op in ("nc",):
+            joined = " ".join(a)
+            m = re.search(r"serial_(\d+)\.socket", joined)
+            if m and _dec(m.group(1)) in self.state.vm_sockets:
+                return []
+            return ["Ncat: Connection refused."]
+        if op in ("taskset",):
+            if "start_vm_ssh_back" in cmd:
+                self.state.vm_sockets.update({1, 2})
+            return []
+        if op in ("timeout",):
+            rest = a[1:] if len(a) >= 2 and (a[0].isdigit() or a[0][0].isdigit()) else a
+            return self._shell_simple(" ".join(rest)) if rest else []
+        if op in ("bash", "sh"):
+            if len(a) >= 2 and a[0] == "-c":
+                return self._handle_shell(a[1])
+            return []
+        if op in ("lscpu",):
+            return [f"CPU(s):              {self.state.core_count}"]
+        if op in ("dpkg", "apt", "yum", "insmod", "rmmod", "modprobe", "mount",
+                  "umount", "sync", "stty", "export", "source", "flushcache",
+                  "ifconfig", "route", "ping", "provision", "startubos",
+                  "acpistartos", "chmod", "chown", "chgrp", "ln", "tar", "kill",
+                  "killall", "pkill", "reboot", "sleep", "date", "uname", "pwd",
+                  "whoami", "id", "true", "false", "grep", "awk", "wc", "ps",
+                  "head", "tail", "cut", "tr", "sort", "uniq", "seq", "find",
+                  "xargs", "printf", "basename", "dirname", "expr", "nproc",
+                  "wait", "dd", "stat", "readlink", "realpath", "ulimit", "nice",
+                  "renice", "watch", "time", "test", "set", "exec"):
+            return []
+        if op.startswith(("./", "/test/", "/root/", "/tmp/", "/usr/", "/bin/", "/sbin/", "/opt/")):
+            if "start_vm" in cmd:
+                self.state.vm_sockets.update({1, 2})
+            if "rand_offline" in cmd or "core_on_offline" in cmd:
+                for cid in self.state.ap_cpu_online:
+                    self.state.ap_cpu_online[cid] = 1
+            return []
+        if op in ("stress-ng", "glusteriowr", "lpi_press_auto_test.sh"):
+            return []
+        return [f"{op}:command not found"]
+
+    def _shell_devmem(self, a: list[str]) -> list[str]:
+        if not a:
+            return ["devmem: missing address"]
+        try:
+            addr = _hex(a[0])
+            width = (_dec(a[1]) // 8) if len(a) >= 2 else 4
+            if width not in (1, 2, 4, 8):
+                width = 4
+            if len(a) >= 3:
+                val = _hex(a[2])
+                words = max(1, width // 4)
+                for i in range(words):
+                    self.state.ap_mem[addr + i * 4] = (val >> (32 * i)) & 0xFFFFFFFF
+                return []
+            words = max(1, width // 4)
+            val = 0
+            for i in range(words):
+                val |= (self.state.ap_mem.get(addr + i * 4, 0) & 0xFFFFFFFF) << (32 * i)
+            return [f"0x{val:x}"]
+        except Exception as exc:
+            return [f"devmem: {exc}"]
+
+    def _shell_secure_mem(self, op: str, a: list[str]) -> list[str]:
+        if op == "mw":
+            if len(a) < 2:
+                return ["mw: invalid parameters"]
+            addr, val = _hex(a[0]), _hex(a[1])
+            self.state.secure_mem[addr] = val
+            # A funnel-style secure word also covers the low 32-bit word address.
+            self.state.secure_mem[addr & ~3] = val
+            return []
+        if not a:
+            return ["md: invalid parameters"]
+        addr = _hex(a[0])
+        ln = _dec(a[1]) if len(a) > 1 else 4
+        out: list[str] = []
+        for off in range(0, max(4, ln), 4):
+            val = self.state.secure_mem.get(addr + off, self.state.secure_mem.get((addr + off) & ~3, 0))
+            out.append(f"0x{addr + off:x}: 0x{val:x}")
+        return out
 
     # ---- md / mfill ------------------------------------------------------
     def _cmd_md(self, a: list[str]) -> list[str]:
@@ -169,6 +554,7 @@ class FirmwareSim:
         else:
             length, data = 0x20, _hex(a[2])
         step = w if w in (2, 4, 8) else 1
+        start = addr
         end = addr + length
         while addr < end:
             if step == 4:
@@ -177,10 +563,14 @@ class FirmwareSim:
                 for i in range(step):
                     self.state.mem[addr + i] = (data >> (8 * i)) & 0xFF
             addr += step
+        if start == 0x303018 and (data & 1):
+            return ["magic interrupt handler triggered"]
         return []
 
     # ---- basic commands --------------------------------------------------
     def _cmd_init(self, a: list[str]) -> list[str]:
+        if a and _dec(a[0]) == 1:
+            return ["init all cores done", "float test successed!"]
         return []
 
     def _cmd_pmc_scan(self, a: list[str]) -> list[str]:
@@ -419,10 +809,15 @@ class FirmwareSim:
                     line = (f"PrvStaEnergy OK, coreId:{idx}, staPwrTsensorEn:0, "
                             f"accStaEnergyL:0x{acc:x}, accStaEnergyH:0x0, roundStaEnergy:0x{0x40:x}")
                 return [line]
-            if a[1] == "scale" and len(a) >= 5:
-                core = self.state.ppu_core(_dec(a[2]))
-                if core:
+            if a[1] == "scale" and len(a) >= 4:
+                if len(a) == 4:
+                    ref, off = _hex(a[2]) & 0xFFFFF, _hex(a[3]) & 0xFFF
+                    cores = self.state.cores
+                else:
+                    core = self.state.ppu_core(_dec(a[2]))
+                    cores = [core] if core else []
                     ref, off = _hex(a[3]) & 0xFFFFF, _hex(a[4]) & 0xFFF
+                for core in cores:
                     core.regs[0x681C] = ref | (off << 20)
                 return []
             if a[1] == "alert" and len(a) >= 4:
@@ -822,6 +1217,12 @@ class FirmwareSim:
                 "bottom pcu test successed!",
                 "Test SUCCESS!",
             ]
+        if a[0] == "rand_r_start":
+            self.state.x2stream_running = True
+            return []
+        if a[0] == "rand_r_stop":
+            self.state.x2stream_running = False
+            return []
         if a[0] in ("-h", "-H", "--help"):
             return ["usage:", "-h, -H, or --help: for help message"]
         return []
@@ -834,6 +1235,8 @@ class FirmwareSim:
         if a[0] == "showErr":
             return ["Err cnt:", "coreDivErr:0, uncoreDivErr:0, ppuAssertErr:0, rasErr:0"]
         if a[0] in ("dfs", "dvs") and len(a) == 2 and a[1] in ("start", "stop"):
+            return []
+        if a[0] == "nfs" and len(a) >= 2 and a[1] in ("start", "stop"):
             return []
         return self._coco_usage()
 
@@ -850,6 +1253,209 @@ class FirmwareSim:
             "coco_press dfs [start/stop]",
             "====================================",
         ]
+
+    # ---- interrupt injection / PMBus / DVS / RBOS send -------------------
+    def _cmd_power(self, a: list[str]) -> list[str]:
+        if not a:
+            return ["[ERR]power_cmd.c,1: Invalid Parameters"]
+        return []
+
+    def _cmd_int_inj(self, a: list[str]) -> list[str]:
+        if not a:
+            return ["[ERR]int_inj: missing subcommand"]
+        sub = a[0]
+        known = ("all_tppu", "all_tppu_err", "all_tppu_ras", "all_tppu_rase",
+                 "all_tpcu", "all_tpcu_err", "all_tpcu_ras", "all_tpcu_rase",
+                 "all_bppu", "all_bppu_err", "all_bppu_ras", "all_bppu_rase",
+                 "all_bpcu", "all_bpcu_err", "all_bpcu_ras", "all_bpcu_rase",
+                 "tppu_allras", "tpcu_allras", "bppu_allras", "bpcu_allras",
+                 "tppu_allerr", "tpcu_allerr", "bppu_allerr", "bpcu_allerr")
+        if sub not in known and not sub.startswith(("all_tppu", "all_tpcu", "all_bppu", "all_bpcu")):
+            return [f"[ERR]int_inj: invalid subcommand {sub}"]
+        if len(a) > 1:
+            mask = _hex(a[1])
+        else:
+            mask = 0xFFFFFFFF
+        if "err" in sub or "allras" in sub or "allerr" in sub:
+            bit = 1
+        elif "ras" in sub:
+            bit = 2
+        else:
+            bit = 4
+        if sub.startswith("all_tppu") or sub.startswith("tppu") or sub.startswith("all_tpcu") or sub.startswith("tpcu"):
+            for core in self.state.cores:
+                core.regs[R_PPU_INT] = core.regs.get(R_PPU_INT, 0) | bit
+        elif sub.startswith("all_bppu") or sub.startswith("bppu") or sub.startswith("all_bpcu") or sub.startswith("bpcu"):
+            self.state.irq_insert_armed_global = True
+        return []
+
+    def _cmd_int(self, a: list[str]) -> list[str]:
+        if len(a) >= 2 and a[0] == "thermal":
+            raw = _hex(a[1])
+            self.state.inject_all_temp(raw)
+            return [f"thermal interrupt inject 0x{raw:x}"]
+        return [f"[ERR]int: invalid parameters {' '.join(a)}"]
+
+    def _cmd_try(self, a: list[str]) -> list[str]:
+        if a and a[0] == "uart":
+            self.state.uart_dead = True
+            return []
+        return [f"[ERR]try: invalid parameters {' '.join(a)}"]
+
+    def _cmd_pmbus(self, a: list[str]) -> list[str]:
+        if not a or len(a) not in (1, 2, 3):
+            return ["[ERR]pmbus: usage pmbus <id> [ch val]"]
+        nums = a if len(a) == 1 else a
+        try:
+            for tok in nums:
+                int(tok, 0)
+        except ValueError:
+            return [f"[ERR]pmbus: invalid numeric argument {' '.join(a)}"]
+        self.state.power_rails[("pmbus", _dec(a[0]))] = _dec(a[-1]) if len(a) == 3 else 0
+        return []
+
+    def _cmd_avsbus(self, a: list[str]) -> list[str]:
+        if not a or len(a) not in (1, 2, 3):
+            return ["[ERR]avsbus: usage avsbus <id> [ch val]"]
+        try:
+            for tok in a:
+                int(tok, 0)
+        except ValueError:
+            return [f"[ERR]avsbus: invalid numeric argument {' '.join(a)}"]
+        self.state.power_rails[("avsbus", _dec(a[0]))] = _dec(a[-1]) if len(a) == 3 else 0
+        return []
+
+    def _cmd_dvs(self, a: list[str]) -> list[str]:
+        if not a:
+            return ["[ERR]dvs: missing parameters"]
+        if a[0] == "broadcast":
+            if len(a) < 2 or not a[1].isdigit():
+                return ["[ERR]dvs: invalid broadcast frequency"]
+            freq = _dec(a[1])
+            for core in self.state.cores:
+                core.freq = freq
+                core.dfs_done = True
+            return []
+        if a[0] == "ocldo":
+            if len(a) >= 3 and a[1] == "broadcast":
+                freq = _dec(a[2])
+                for core in self.state.cores:
+                    core.freq = freq
+                    core.dfs_done = True
+                return []
+            if len(a) >= 2 and a[1] == "rnd":
+                for core in self.state.cores:
+                    core.freq = self.state.rng.randint(800, 1600)
+                    core.dfs_done = True
+                return []
+            if len(a) >= 3 and a[1] == "traverse":
+                freq = _dec(a[2])
+                for core in self.state.cores:
+                    core.freq = freq
+                return []
+            if len(a) >= 3 and a[1].isdigit():
+                idx = _dec(a[1])
+                freq = _dec(a[2])
+                core = self.state.ppu_core(idx)
+                if core:
+                    core.freq = freq
+                    core.dfs_done = True
+                return []
+            return [f"[ERR]dvs: invalid ocldo parameters {' '.join(a)}"]
+        if len(a) >= 3 and a[0].isdigit() and a[1].isdigit():
+            freq = _dec(a[2])
+            if freq <= 0:
+                return ["[ERR]dvs: invalid frequency"]
+            core = self.state.ppu_core(_dec(a[0]))
+            if core:
+                core.freq = freq
+                core.dfs_done = True
+            return []
+        return [f"[ERR]dvs: invalid parameters {' '.join(a)}"]
+
+    def _cmd_sends(self, a: list[str]) -> list[str]:
+        if not a:
+            return ["[ERR]sends: missing parameters"]
+        # sends <core> <thread_mask> <payload...>
+        if len(a) >= 3 and a[0].isdigit() and a[1].isdigit():
+            payload = a[2:]
+        else:
+            payload = a[1:]
+        return self._rpc_payload(" ".join(payload))
+
+    def _cmd_send(self, a: list[str]) -> list[str]:
+        if not a:
+            return ["[ERR]send: missing parameters"]
+        core_id = None
+        if len(a) >= 2 and a[0].isdigit():
+            core_id = _dec(a[0])
+            payload = a[1:]
+        else:
+            payload = a
+        out = self._rpc_payload(" ".join(payload))
+        if core_id is not None and payload and payload[0] == "switch_core_suppend":
+            self.state.core_suspended.add(core_id)
+        return out
+
+    def _rpc_payload(self, payload: str) -> list[str]:
+        payload = payload.strip().strip('"').strip("'")
+        if not payload:
+            return ["[ERR]send: empty payload"]
+        parts = payload.split(None, 1)
+        name = parts[0].strip('"')
+        rest = parts[1] if len(parts) > 1 else ""
+        if name == "reg_write_32":
+            vals = [v for v in rest.replace(" ", ",").split(",") if v]
+            if len(vals) < 2:
+                return ["[ERR]reg_write_32: bad parameters"]
+            addr, val = _hex(vals[0]), _hex(vals[1]) & 0xFFFFFFFF
+            self.state.reg32_values[addr] = val
+            return []
+        if name == "reg_read_32":
+            addr = _hex(rest.split(",")[0])
+            val = self.state.reg32_values.get(addr, self.state.read_word(addr & 0xFFFFFFF) & 0xFFFFFFFF)
+            return [f"reg_read_32 0x{addr:x}: 0x{val:08X}"]
+        if name == "set_amu_state":
+            self.state.amu_event.append(rest)
+            return []
+        if name == "switch_core_suppend":
+            try:
+                cid = int(payload.split()[0]) if payload.split()[0].isdigit() else -1
+            except Exception:
+                cid = -1
+            if cid >= 0:
+                self.state.core_suspended.add(cid)
+            return []
+        allowed = {"plat_send_sgi_to_cpu", "plat_send_sgi_to_cpus",
+                   "etr_init", "etf_init", "funnel_init",
+                   "core_enable_access_trace_reg_smc",
+                   "gic_auto_basic_test0_init", "gic_sgi_test_005",
+                   "say_hello", "core_enter_wfi",
+                   "ScmiNotifyTfInit", "ScmiHikpCmdSend",
+                   "l3d_show_all_counter"}
+        if name in allowed:
+            return []
+        return [f"[ERR]send: unsupported payload {name}"]
+
+    def _cmd_djmem(self, a: list[str]) -> list[str]:
+        if len(a) < 3:
+            return ["[ERR]djmem: usage djmem <addr> <r|w> [val]"]
+        addr = _hex(a[0])
+        mapped = (addr & 0xFFFFFFFF) - 0x06000000
+        if a[1] in ("w", "W"):
+            val = _hex(a[2])
+            self.state.write_word(mapped, val & 0xFFFFFFFF)
+            return []
+        if a[1] in ("r", "R"):
+            val = self.state.read_word(mapped) & 0xFFFFFFFF
+            return [f"0x{mapped:x}: 0x{val:08x}"]
+        return ["[ERR]djmem: mode must be r or w"]
+
+    def _cmd_set(self, a: list[str]) -> list[str]:
+        if len(a) >= 3 and a[0] == "amu" and a[1] == "event":
+            self.state.amu_event.append(" ".join(a[2:]))
+            return []
+        return [f"[ERR]set: invalid parameters {' '.join(a)}"]
 
     # ---- simulator-only control channel ----------------------------------
     def _cmd_simctl(self, a: list[str]) -> list[str]:

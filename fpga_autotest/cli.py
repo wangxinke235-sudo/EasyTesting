@@ -63,20 +63,7 @@ async def _run(args: argparse.Namespace) -> int:
         cases = [c for c in cases if args.tag in c.tags]
     run_root = Path(args.out) if args.out else Path("runs")
 
-    sim: SimServer | None = None
-    if args.sim or cfg.sim.get("autostart"):
-        port = int(cfg.sim.get("port", 2323))
-        sim = SimServer(host="127.0.0.1", port=port,
-                        faults=cfg.sim.get("faults") or None)
-        await sim.start()
-        # Point configured targets at the simulator port.
-        for tc in cfg.targets.values():
-            tc.conn["host"] = "127.0.0.1"
-            tc.conn["port"] = sim.port
-            tc.conn.setdefault("connect_minwait", 0.1)
-            tc.read_timeout = min(tc.read_timeout, 0.4)
-            tc.post_send_delay = min(tc.post_send_delay, 0.01)
-            tc.send_chunk_size = max(tc.send_chunk_size, 64)
+    sim = await prepare_sim(cfg, force_sim=args.sim)
 
     engine = TestEngine(cfg, run_root)
     try:
