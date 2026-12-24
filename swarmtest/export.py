@@ -406,6 +406,9 @@ def _case_ftp_files(case_sources: dict[str, str],
 
 
 FTP_FILES_SOURCE_DIR = Path("/mnt/d/FTP_File")
+# Payloads larger than this are referenced (not embedded) so exported bundles stay
+# small enough to download; cases needing them must ship the file next to utils/.
+FTP_EMBED_MAX_BYTES = 8 * 1024 * 1024
 
 
 def export_python(cases: Iterable[Type[TestCase]], out_path: str | Path, *,
@@ -440,8 +443,13 @@ def export_python(cases: Iterable[Type[TestCase]], out_path: str | Path, *,
     # serves them so `ftpget` inside case code works with no external server.
     ftp_avail = _case_ftp_files(case_sources, FTP_FILES_SOURCE_DIR)
     embedded_ftp: set[str] = set()
+    too_big_ftp: set[str] = set()
     for files in ftp_avail.values():
-        embedded_ftp.update(files)
+        for f in files:
+            if (FTP_FILES_SOURCE_DIR / f).stat().st_size <= FTP_EMBED_MAX_BYTES:
+                embedded_ftp.add(f)
+            else:
+                too_big_ftp.add(f)
     embedded_data = "\n".join(
         [f"    {json.dumps(p.name)}: {json.dumps(base64.b64encode(zlib.compress(p.read_bytes())).decode('ascii'))},"
          for p in data_files]
@@ -593,11 +601,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     for name, title in case_titles.items():
         ftp_note = ""
         files = ftp_avail.get(name) or []
-        missing = sorted(set(_case_ftp_files({name: case_sources[name]}).get(name, [])) - set(files))
+        referenced = sorted(set(files) & too_big_ftp)
+        missing = sorted(set(_case_ftp_files({name: case_sources[name]}).get(name, []))
+                         - set(files))
         if files or missing:
             parts = [f"FTP files this case fetches via get_file():"]
-            if files:
-                parts.append("  embedded + served by local ftpd shim: " + ", ".join(files))
+            small = [f for f in files if f not in too_big_ftp]
+            if small:
+                parts.append("  embedded + served by local ftpd shim: " + ", ".join(small))
+            if referenced:
+                parts.append("  too large to embed (<8MB limit) — ship next to utils/FTP: "
+                             + ", ".join(referenced))
             if missing:
                 parts.append("  NOT embedded (source file unavailable): " + ", ".join(missing))
             ftp_note = "\n".join(parts) + "\n"

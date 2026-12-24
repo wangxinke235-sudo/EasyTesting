@@ -34,6 +34,7 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [caseDetailName, setCaseDetailName] = useState(null);
   const [exportMsg, setExportMsg] = useState("");
+  const [exportBusy, setExportBusy] = useState(false);
   const esRef = useRef(null);
   const [canceling, setCanceling] = useState(false);
   const [cancelMsg, setCancelMsg] = useState("");
@@ -56,19 +57,24 @@ export default function App() {
   }, []);
 
   const exportCases = useCallback(async (format, names) => {
+    if (exportBusy) return;
+    setExportBusy(true);
+    setExportMsg(format === "excel" ? "正在生成 Excel…" : "正在生成 Python 压缩包…");
     const qs = names && names.length ? `?cases=${encodeURIComponent(names.join(","))}` : "";
     try {
       if (format === "excel") {
         await downloadApi(`/api/export/excel${qs}`, "TestCase_Export.xlsx");
       } else {
-        await downloadApi(`/api/export/python${qs}`, "cases_standalone.py");
+        await downloadApi(`/api/export/python${qs}`, "cases_standalone.zip");
       }
       setExportMsg("导出成功");
     } catch (e) {
       setExportMsg("导出失败：" + e.message);
+    } finally {
+      setExportBusy(false);
     }
     setTimeout(() => setExportMsg(""), 4000);
-  }, []);
+  }, [exportBusy]);
 
   const loadMeta = useCallback(async () => {
     try { setHealth(await api("/api/health")); } catch {}
@@ -365,6 +371,7 @@ export default function App() {
             onRunSelected={(names) => requestRun(names)}
             onOpenCase={(name) => { setCaseDetailName(name); setView("runs"); }}
             onExport={exportCases}
+            exportBusy={exportBusy}
           />
         </div>
           </>
@@ -464,6 +471,7 @@ export default function App() {
                     <div className="grid grid-cols-[28px_1fr_90px_70px_70px] gap-2 border-b border-[var(--border)] bg-gray-50 px-3 py-1.5 text-[11px] font-medium text-gray-400">
                       <div>#</div><div>用例</div><div>状态</div><div>耗时</div><div>检查点</div>
                     </div>
+                    <div className="max-h-[240px] overflow-y-auto">
                     {runCases.map((c, i) => {
                       const ck = c.checks || {};
                       return (
@@ -482,6 +490,7 @@ export default function App() {
                         </button>
                       );
                     })}
+                    </div>
                   </Panel>
                 )}
 
