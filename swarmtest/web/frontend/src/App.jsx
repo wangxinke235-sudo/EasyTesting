@@ -23,6 +23,7 @@ export default function App() {
   const [selectedCase, setSelectedCase] = useState(null);
   const [selectedCases, setSelectedCases] = useState(new Set());
   const [sim, setSim] = useState(true);
+  const [caseSort, setCaseSort] = useState({ key: "name", dir: 1 });
   const [view, setView] = useState("runs");
   const [kbQuery, setKbQuery] = useState("");
   const [kbHits, setKbHits] = useState([]);
@@ -257,6 +258,28 @@ export default function App() {
     + runCases.filter(c => c.status === "error").length;
   const pct = total ? Math.round(done / total * 100) : 0;
 
+  const sortValue = (c, key) => {
+    if (key === "name") return c.case_name || "";
+    if (key === "status") return c.status || "";
+    if (key === "duration") return c.duration_s == null ? -1 : Number(c.duration_s);
+    if (key === "checks") {
+      const ck = c.checks || {};
+      return (ck.passed ?? 0) / Math.max(1, ck.total ?? 0);
+    }
+    return 0;
+  };
+  const toggleSort = (key) => setCaseSort(prev =>
+    prev.key === key ? { key, dir: -prev.dir } : { key, dir: 1 });
+  const sortedCases = useMemo(() => {
+    if (!caseSort.key) return runCases;
+    return [...runCases].sort((a, b) => {
+      const av = sortValue(a, caseSort.key);
+      const bv = sortValue(b, caseSort.key);
+      const cmp = typeof av === "number" ? av - bv : String(av).localeCompare(String(bv));
+      return cmp * caseSort.dir || String(a.case_name).localeCompare(String(b.case_name));
+    });
+  }, [runCases, caseSort]);
+
   // Keep selected case object synced with fresh runData
   const activeCase = useMemo(
     () => runCases.find(c => c.case_name === selectedCase) || null,
@@ -469,10 +492,18 @@ export default function App() {
                 {runCases.length > 0 && (
                   <Panel className="mb-3 overflow-hidden">
                     <div className="grid grid-cols-[28px_1fr_90px_70px_70px] gap-2 border-b border-[var(--border)] bg-gray-50 px-3 py-1.5 text-[11px] font-medium text-gray-400">
-                      <div>#</div><div>用例</div><div>状态</div><div>耗时</div><div>检查点</div>
+                      <div>#</div>
+                      {[["name", "用例"], ["status", "状态"], ["duration", "耗时"], ["checks", "检查点"]].map(([key, label]) => (
+                        <button key={key} type="button" onClick={() => toggleSort(key)}
+                          title="点击排序"
+                          className={`flex items-center gap-0.5 text-left hover:text-gray-700 ${["status", "duration", "checks"].includes(key) ? "justify-start" : ""} ${caseSort.key === key ? "text-[var(--accent)]" : ""}`}>
+                          {label}
+                          <span className="text-[9px]">{caseSort.key === key ? (caseSort.dir > 0 ? "▲" : "▼") : "↕"}</span>
+                        </button>
+                      ))}
                     </div>
                     <div className="max-h-[240px] overflow-y-auto">
-                    {runCases.map((c, i) => {
+                    {sortedCases.map((c, i) => {
                       const ck = c.checks || {};
                       return (
                         <button key={c.case_name}
