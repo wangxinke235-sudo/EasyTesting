@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import datetime
 import json
+import threading
 import traceback
 import uuid
 from pathlib import Path
@@ -20,10 +21,16 @@ from .checks import CheckRecorder
 from .config import PlatformConfig
 
 
+class _CaseCancelled(Exception):
+    """Raised internally when cancel_event fires while a case is running."""
+
+
 class TestEngine:
-    def __init__(self, config: PlatformConfig, run_root: Path) -> None:
+    def __init__(self, config: PlatformConfig, run_root: Path, *,
+                 cancel_event: threading.Event | None = None) -> None:
         self.config = config
         self.run_root = run_root
+        self.cancel_event = cancel_event
         self.run_id = datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
         self.run_dir = run_root / self.run_id
         self.run_dir.mkdir(parents=True, exist_ok=True)
@@ -39,7 +46,7 @@ class TestEngine:
         result: CaseResult | None = None
         for attempt in range(1, max_attempts + 1):
             result = await self._run_case_once(case_cls, attempt)
-            if result.status == "passed":
+            if result.status in ("passed", "cancelled"):
                 break
             if attempt < max_attempts:
                 self.logger.warn(
@@ -48,6 +55,42 @@ class TestEngine:
                 )
         assert result is not None
         return result
+
+    async def _wait_body(self, coro: Any, timeout_s: float | None) -> None:
+        task = asyncio.create_task(coro)
+        cancel_task = asyncio.create_task(self._await_cancel()) if self.cancel_event is not None else None
+        try:
+            waiters: set[asyncio.Task[Any]] = {task}
+            if cancel_task is not None:
+                waiters.add(cancel_task)
+            done, _ = await asyncio.wait(waiters, timeout=timeout_s,
+                                         return_when=asyncio.FIRST_COMPLETED)
+            if task in done:
+                task.result()
+                return
+            if cancel_task is not None and cancel_task in done:
+                task.cancel()
+                await self._consume(task)
+                raise _CaseCancelled()
+            task.cancel()
+            await self._consume(task)
+            raise asyncio.TimeoutError()
+        finally:
+            if cancel_task is not None and not cancel_task.done():
+                cancel_task.cancel()
+                await self._consume(cancel_task)
+
+    async def _await_cancel(self) -> None:
+        assert self.cancel_event is not None
+        while not self.cancel_event.is_set():
+            await asyncio.sleep(0.1)
+
+    @staticmethod
+    async def _consume(task: asyncio.Task[Any]) -> None:
+        try:
+            await task
+        except BaseException:  # noqa: BLE001 - task was cancelled or already finished
+            pass
 
     async def _run_case_once(self, case_cls: Type[TestCase], attempt: int = 1) -> CaseResult:
         name = case_cls.name
@@ -69,7 +112,11 @@ class TestEngine:
         case = case_cls(ctx)
         status = "passed"
         error: str | None = None
+        effective_timeout: float | None = None
         try:
+            if self.cancel_event is not None and self.cancel_event.is_set():
+                raise _CaseCancelled()
+
             async def body() -> None:
                 await case.setup()
                 if not ctx.options.get("skip_run", False):
@@ -77,7 +124,11 @@ class TestEngine:
 
             timeout_s = float(self.config.run_policy.get("timeout_s", 0) or 0)
             effective_timeout = timeout_s if timeout_s > 0 else case_cls.timeout
-            await asyncio.wait_for(body(), timeout=effective_timeout)
+            await self._wait_body(body(), effective_timeout)
+        except _CaseCancelled:
+            status = "cancelled"
+            error = "case cancelled"
+            self.logger.warn(error)
         except asyncio.TimeoutError:
             status = "timeout"
             error = f"case exceeded timeout {effective_timeout}s"
@@ -87,14 +138,17 @@ class TestEngine:
             error = f"{type(exc).__name__}: {exc}"
             self.logger.error(error, traceback=traceback.format_exc())
         finally:
+            teardown_timeout = 10 if status == "cancelled" else 180
             try:
-                await asyncio.wait_for(case.teardown(), timeout=180)
+                await asyncio.wait_for(case.teardown(), timeout=teardown_timeout)
             except Exception as exc:  # noqa: BLE001
                 msg = f"teardown failed: {type(exc).__name__}: {exc}"
                 self.logger.error(msg, traceback=traceback.format_exc())
                 if error is None:
                     status = "error"
                     error = msg
+                elif status == "cancelled":
+                    error = f"{error}; {msg}"
             try:
                 await ctx.close_targets()
             except Exception:
@@ -148,6 +202,9 @@ class TestEngine:
         for cls in case_classes:
             res = await self.run_case(cls)
             results.append(res)
+            if res.status == "cancelled":
+                self.logger.warn(f"cancelled: stopping after {res.name}")
+                break
             if fail_fast and res.status != "passed":
                 self.logger.warn(f"fail_fast enabled: stopping after {res.name} -> {res.status}")
                 break

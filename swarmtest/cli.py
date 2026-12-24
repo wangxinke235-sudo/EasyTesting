@@ -235,6 +235,25 @@ def main(argv: list[str] | None = None) -> int:
     p_web.add_argument("--knowledge", default=None)
     p_web.set_defaults(func=_web)
 
+    p_cida = sub.add_parser("cida", help="CIDA/TEPManager executor agent")
+    cida_sub = p_cida.add_subparsers(dest="cida_command", required=True)
+    p_cida_serve = cida_sub.add_parser(
+        "serve", help="listen for CIDA sendTC/stopTEP/closeTEP and run SwarmTest cases",
+    )
+    p_cida_serve.add_argument("--config", default=None)
+    p_cida_serve.add_argument("--project", default=None)
+    p_cida_serve.add_argument("--environment", default=None)
+    p_cida_serve.add_argument("--sim", action="store_true")
+    p_cida_serve.add_argument("--host", default=None, help="listen host (default: config or 0.0.0.0)")
+    p_cida_serve.add_argument("--port", type=int, default=None,
+                              help="listen port (default: config or 1024)")
+    p_cida_serve.add_argument("--manager-url", default=None)
+    p_cida_serve.add_argument("--advertise-host", default=None)
+    p_cida_serve.add_argument("--data-dir", default="var/web")
+    p_cida_serve.add_argument("--no-register", action="store_true",
+                              help="do not register/keepalive/upload/complete with TEPManager")
+    p_cida_serve.set_defaults(func=_cida_serve)
+
     args = parser.parse_args(argv)
     return args.func(args)
 
@@ -476,6 +495,61 @@ def _web(args: argparse.Namespace) -> int:
     serve_web(cfg, host=args.host, port=args.port,
               data_dir=Path(args.data_dir) if args.data_dir else None,
               knowledge_dir=Path(args.knowledge) if args.knowledge else None)
+    return 0
+
+
+def _cida_serve(args: argparse.Namespace) -> int:
+    import errno
+    from .cida.agent import CidaAgent
+
+    try:
+        agent = CidaAgent(
+            data_dir=Path(args.data_dir),
+            project=args.project,
+            config_path=args.config,
+            environment_id=args.environment,
+            force_sim=args.sim,
+            host=args.host,
+            port=args.port,
+            manager_url=args.manager_url,
+            advertise_host=args.advertise_host,
+            register=False if args.no_register else None,
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"启动失败：初始化 CIDA 执行机失败：{exc}", file=sys.stderr)
+        return 1
+    try:
+        port = agent.start()
+    except OSError as exc:
+        port_hint = getattr(agent, "port", None)
+        if exc.errno == errno.EADDRINUSE:
+            print(
+                f"启动失败：端口 {port_hint} 已被占用（{agent.host}:{port_hint}）。\n"
+                f"  1) 查看占用进程：lsof -iTCP:{port_hint} -sTCP:LISTEN -P -n\n"
+                f"  2) 停止占用进程后重试，或改用其他端口：swarmtest cida serve --port {int(port_hint) + 1}",
+                file=sys.stderr,
+            )
+        else:
+            print(f"启动失败：无法监听 {agent.host}:{port_hint}：{exc}", file=sys.stderr)
+        return 1
+    except Exception as exc:  # noqa: BLE001
+        print(f"启动失败：{type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+
+    print(f"SwarmTest CIDA 执行机监听: http://{agent.host}:{port}")
+    print(f"  TEP id:      {agent.tep_id}")
+    print(f"  project:     {agent.project_name or '(未找到工程)'}")
+    print(f"  environment: {agent.environment_id or '(自动: task env -> active)'}")
+    print(f"  sim:         {'forced (--sim)' if agent.force_sim else 'project/env config'}")
+    print(f"  manager:     {agent.manager_url or '(未配置，仅监听；不上传/complete)'}")
+    print(f"  register:    {'yes' if agent.manager_url and agent.register else 'no'}")
+    print("按 Ctrl+C 停止")
+    try:
+        agent.wait()
+    except KeyboardInterrupt:
+        print("\n正在停止 CIDA 执行机...")
+    finally:
+        agent.shutdown()
     return 0
 
 
