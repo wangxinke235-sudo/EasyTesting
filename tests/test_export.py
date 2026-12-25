@@ -160,10 +160,17 @@ def test_web_export_endpoints(tmp_path: Path) -> None:
         import zipfile as _zip
         zf = _zip.ZipFile(_io.BytesIO(r2.content))
         names = zf.namelist()
-        assert "AMU_001.py" in names
-        assert "swarmtest_runtime.py" in names
-        assert "swarmtest_utils.py" in names
-        assert "_EXPORTED_COMPAT_SOURCE" in zf.read("swarmtest_runtime.py").decode("utf-8")
+        case_prefix = "TestScript/能效/原型验证/性能/AMU_001/"
+        assert case_prefix + "script.py" in names
+        assert case_prefix + "testcase_config.py" in names
+        assert "TestScript/swarmtest_runtime.py" in names
+        assert "TestScript/swarmtest_utils.py" in names
+        assert "_EXPORTED_COMPAT_SOURCE" in zf.read("TestScript/swarmtest_runtime.py").decode("utf-8")
+        cfg: dict[str, object] = {}
+        exec(zf.read(case_prefix + "testcase_config.py").decode("utf-8"), cfg)
+        assert cfg["testcase_number"] == ["AMU_001"]
+        assert cfg["testcase_name"] == "AMU 计数读取"
+        assert cfg["testcase_feature"] == "性能"
         zf.close()
 
         r3 = s.get(f"{base}/api/export/excel?cases=NOPE_999", timeout=5)

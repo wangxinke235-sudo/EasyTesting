@@ -305,7 +305,7 @@ class AgentService:
         return body, filename
 
     def export_python_bytes(self, case_names: list[str] | None = None) -> tuple[bytes, str]:
-        """Build the standalone python scripts for (selected) cases; returns (zip bytes, filename)."""
+        """Build the CIDA TestScript tree for (selected) cases; returns (zip bytes, filename)."""
         import tempfile
         import zipfile
 

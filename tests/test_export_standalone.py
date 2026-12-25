@@ -98,12 +98,24 @@ async def test_standalone_bundle_runs_case_against_simulator(tmp_path: Path) -> 
 
         out_dir = tmp_path / "standalone"
         export_python(reg.cases, out_dir, project=project)
-        # layout: shared runtime + utils + one script per case
-        assert (out_dir / "swarmtest_runtime.py").is_file()
-        assert (out_dir / "swarmtest_utils.py").is_file()
-        case_script = out_dir / "EXPORT_SMOKE_001.py"
+        # layout: shared runtime/utils at TestScript root + CIDA per-case dirs
+        testscript_root = out_dir / "TestScript"
+        assert (testscript_root / "swarmtest_runtime.py").is_file()
+        assert (testscript_root / "swarmtest_utils.py").is_file()
+        case_dir = testscript_root / "能效" / "原型验证" / "EXPORT" / "EXPORT_SMOKE_001"
+        case_script = case_dir / "script.py"
+        config_script = case_dir / "testcase_config.py"
         assert case_script.is_file()
-        assert "EXPORT_SMOKE_001" not in (out_dir / "swarmtest_runtime.py").read_text(encoding="utf-8")
+        assert config_script.is_file()
+        assert "EXPORT_SMOKE_001" not in (testscript_root / "swarmtest_runtime.py").read_text(encoding="utf-8")
+
+        config_values: dict[str, object] = {}
+        exec(config_script.read_text(encoding="utf-8"), config_values)
+        assert config_values["testcase_number"] == ["EXPORT_SMOKE_001"]
+        assert config_values["testcase_name"] == "exported bundle smoke case"
+        assert config_values["testcase_feature"] == "EXPORT"
+        assert config_values["testcase_topology"] == 0
+        assert config_values["testcase_parameter"] == [{"sub_testcase": "EXPORT_SMOKE_001"}]
 
         cfg = {
             "dut_id": "EXPORT-SIM",
@@ -138,14 +150,60 @@ async def test_standalone_bundle_runs_case_against_simulator(tmp_path: Path) -> 
         assert data["results"][0]["status"] == "passed"
         assert data["results"][0]["checks"]["failed"] == 0
 
-        # script body is flat: no arg-parsing noise in the setup path, just config + run
+        # script body follows the CIDA async testcase layout
         body = case_script.read_text(encoding="utf-8")
-        assert "resolve_config_or_exit()" in body
-        assert "asyncio.run(run_cases(CASES, ['EXPORT_SMOKE_001'], config" in body
-        assert "for _name in sorted(_CASES)" not in body
-        assert "if _args.list" not in body
+        assert "from testcase_config import *" in body
+        assert "class IAutosCase(IautosTestCaseFrame):" in body
+        assert "async def precondition_async(self):" in body
+        assert "async def procedure_async(self):" in body
+        assert "async def postcondition_async(self):" in body
+        assert "def failure(self):" in body
+        assert "IAutosCase(testname=testcase_number[0]).startcase()" in body
     finally:
         # daemon thread; no clean stop needed for the test process
+        assert thread.is_alive() or not thread.is_alive()
+
+
+@pytest.mark.asyncio
+async def test_cida_script_runs_with_lcm_config(tmp_path: Path) -> None:
+    """The CIDA layout finds lcm_config from the script path and writes result.txt."""
+    thread, srv_port = await _start_sim_thread()
+    try:
+        proj_root = tmp_path / "proj"
+        project = _build_project(proj_root)
+        reg = project.load_cases()
+        out_dir = tmp_path / "cida_bundle"
+        export_python(reg.cases, out_dir, project=project)
+        case_script = (out_dir / "TestScript" / "能效" / "原型验证" / "EXPORT"
+                       / "EXPORT_SMOKE_001" / "script.py")
+        lcm_dir = out_dir / "TestConfig" / "lcm_config"
+        lcm_dir.mkdir(parents=True)
+        env_info = "{'ipu': {'conn': {'host': '127.0.0.1', 'port': '%d'}, " \
+                   "'idle_resp': 'Huawei LiteOS #'}}" % srv_port
+        (lcm_dir / "lcm_config.py").write_text(
+            f"env_info = {env_info!r}\n"
+            "ftp_info = \"{'host': '127.0.0.1', 'user': 'ftpuser', 'passwd': 'p'}\"\n"
+            "env_dut_id = 'EXPORT-SIM'\n"
+            "group_id = '001'\n",
+            encoding="utf-8",
+        )
+
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("PYTHONPATH", "SWARMTEST_WORKSPACE")}
+        env["PYTHONNOUSERSITE"] = "1"
+        proc = subprocess.run(
+            [str(VENV_PY), str(case_script), str(out_dir)],
+            cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120,
+        )
+        print(proc.stdout[-2000:] if proc.stdout else "")
+        if proc.returncode != 0:
+            print(proc.stderr[-2000:] if proc.stderr else "")
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert "EXPORT_SMOKE_001 pass " in proc.stdout
+        result_lines = (out_dir / "TestLog" / "result.txt").read_text(encoding="utf-8").splitlines()
+        assert result_lines[-1].startswith("EXPORT_SMOKE_001 pass ")
+        assert (tmp_path / "result.txt").is_file()
+    finally:
         assert thread.is_alive() or not thread.is_alive()
 
 

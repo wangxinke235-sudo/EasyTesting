@@ -84,33 +84,47 @@ swarmtest export --format xlsx --form 表单.xlsx          # 指定表单源（.
 - Web 工作台同步提供下载：`GET /api/export/excel?cases=A,B`（不传 cases 导出全部），
   前端用例树的「导出 Excel / 导出 Python」按钮。
 
-### 独立 Python 执行脚本（脱离平台运行）
+### CIDA 用例格式 Python 导出（可离线 standalone 运行）
 
 ```bash
 swarmtest export --format python --out exports/cases_standalone
-# 产物为目录：每个用例一个脚本 + 共享运行时/工具
+# 产物为 CIDA TestScript 树：每用例目录含 script.py + testcase_config.py
 #   exports/cases_standalone/
-#     swarmtest_runtime.py    # 共享运行时（兼容层/基类/reg_info 数据内嵌）
-#     swarmtest_utils.py      # 共享工具（config 快捷方式、run_cases、报告）
-#     AMU_001.py              # 每个用例一条脚本，各自可独立运行
-#     DPMP_004.py
-#     ...
+#     TestScript/
+#       swarmtest_runtime.py      # 共享运行时（兼容层/基类/reg_info 数据/CIDA 桥接）
+#       swarmtest_utils.py        # 共享工具（config 快捷方式、run_cases、报告）
+#       能效/原型验证/AMU/AMU_001/
+#         script.py               # CIDA async IAutosCase 风格入口
+#         testcase_config.py      # feature/name/topology/number/parameter
+#       ...
+#
+# 上传 CIDA：把 TestScript/ 放到 <project>/<group>/TestScript/ 下，
+# 目录结构与 CIDA 用例库一致；CIDA 执行机按以下方式调用，无需 --config：
+python "./TestScript/能效/原型验证/AMU/AMU_001/script.py" <project_root>
+# 读取 <project_root>/TestConfig/lcm_config/lcm_config.py 的 env_info/ftp_info，
+# 向 <project_root>/TestLog/result.txt 追加 "<case> <pass|fail> <begin> <end>"。
 
-# 在目标机器上（无需安装 swarmtest 包；runtime/utils 与用例脚本同目录）：
-python AMU_001.py --config project_config.json --report report.json
-python AMU_001.py --ipu-host 10.x.x.x --ipu-port 2323   # 简化 telnet 目标
-python AMU_001.py --list                                # 查看内嵌用例
+# 同一脚本离线 standalone 运行（无需安装 swarmtest 包）：
+python script.py --config project_config.json --report report.json
+python script.py --ipu-host 10.x.x.x --ipu-port 2323   # 简化 telnet 目标
+python script.py --list                                # 查看内嵌用例
 ```
 
-- 每个用例脚本内嵌自身用例源码，运行时注入共享 runtime 后执行；
-  `iautos_compat.py`、用例基类、`iautos_data/reg_info/*.json`（zlib+base64，运行时解包
-  到临时目录）内嵌在共享 `swarmtest_runtime.py`，用例脚本之间零重复。
-- 不重写业务代码：运行时在 `sys.modules` 预置最小 `swarmtest.*` 兼容模块，
-  兼容层与用例源码保持原样。
+- `script.py` 保持 CIDA 风格：`from testcase_config import *`、
+  `class IAutosCase(IautosTestCaseFrame)`、`precondition_async` /
+  `procedure_async` / `postcondition_async` 三个 async 方法、`failure`、末尾
+  `IAutosCase(testname=testcase_number[0]).startcase()`。
+- 不重写业务代码：每个用例脚本内嵌自身用例源码，`IautosTestCaseFrame` 把
+  CIDA 生命周期代理到内嵌 SwarmTest 用例（`precondition_async` →
+  `procedure_async` → `postcondition_async`），运行时在 `sys.modules` 预置最小
+  `swarmtest.*` 兼容模块；`iautos_compat.py`、用例基类、`iautos_data/reg_info/*.json`
+  （zlib+base64，运行时解包到临时目录）内嵌在共享 `swarmtest_runtime.py`。
+- `startcase()` 根据参数自动分支：带 `--config/--ipu-host/--list` 等选项走
+  standalone 批量执行；无选项时按 CIDA 模式定位 `TestConfig/lcm_config/lcm_config.py`。
 - `swarmtest_utils.py` 提供 `quick_config(host, port)` / `load_config(path)` /
   `run_cases(...)`，可按需组合多个用例脚本批量执行。
 - 依赖：Python 3.10+；telnet 目标需 `pip install telnetlib3`，SSH 目标需 `asyncssh`。
 - 每个用例独立 setup/run/teardown，输出逐用例 PASS/FAIL/检查点统计，非零退出码表示存在失败。
 - 模拟器配置（`sim`）在导出脚本中始终禁用：该脚本面向真实 telnet/SSH 目标。
-- Web 工作台「导出 Python」按钮下载的是上述目录的 zip 包
+- Web 工作台「导出 Python」按钮下载的是上述 `TestScript/` 树的 zip 包
   （`GET /api/export/python?cases=A,B`）。

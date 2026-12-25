@@ -114,13 +114,13 @@ def _export(args: argparse.Namespace) -> int:
         path = export_excel(cases, out, project=project, form_path=args.form)
         print(f"Exported {len(cases)} case(s) -> {path}")
         return 0
-    # python: per-case scripts into a directory (default exports/cases_standalone)
+    # python: CIDA-style TestScript tree (default exports/cases_standalone)
     out_dir = Path(args.out) if args.out else Path("exports") / "cases_standalone"
     out_path = export_python(cases, out_dir, project=project)
-    scripts = sorted(p.name for p in out_path.glob("*.py"))
-    print(f"Exported {len(cases)} case(s) -> {out_path}/")
-    print(f"  shared: swarmtest_runtime.py, swarmtest_utils.py")
-    print(f"  cases:  {', '.join(s for s in scripts if s not in ('swarmtest_runtime.py', 'swarmtest_utils.py'))}")
+    case_dirs = sorted(p.parent for p in out_path.rglob("script.py"))
+    print(f"Exported {len(cases)} case(s) -> {out_path}/TestScript/")
+    print("  shared: swarmtest_runtime.py, swarmtest_utils.py")
+    print(f"  cases:  {', '.join(p.name for p in case_dirs)}")
     return 0
 
 

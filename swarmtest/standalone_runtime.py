@@ -34,6 +34,7 @@ _EXPORTED_DATA: dict[str, str] = {}
 _EXPORTED_COMPAT_SOURCE = ""
 _EXPORTED_BASE_SOURCE = ""
 _EXPORTED_CASE_SOURCE = ""
+_EXPORTED_SCRIPT_PATH = ""
 
 
 class MachineTimeoutError(TimeoutError):
@@ -775,6 +776,299 @@ def _load_exported_cases() -> dict[str, type]:
 
 
 load_exported_cases = _load_exported_cases
+
+
+def print_stepname(name: Any) -> None:
+    print(f"==> {name}", flush=True)
+
+
+def log_message(level: Any, *args: Any) -> None:
+    print(f"[{level}] {' '.join(str(a) for a in args)}", flush=True)
+
+
+def _literal_config_values(path: Path) -> dict[str, Any]:
+    """Read simple ``name = literal`` assignments without executing project code."""
+    import ast
+    values: dict[str, Any] = {}
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    for node in tree.body:
+        if not isinstance(node, ast.Assign):
+            continue
+        try:
+            value = ast.literal_eval(node.value)
+        except (SyntaxError, ValueError):
+            continue
+        for target in node.targets:
+            if isinstance(target, ast.Name):
+                values[target.id] = value
+    return values
+
+
+def _string_dict(value: Any) -> dict[str, Any]:
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str):
+        import ast
+        try:
+            parsed = ast.literal_eval(value)
+        except (SyntaxError, ValueError):
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
+def _is_cida_project(path: Path) -> bool:
+    return (path / "TestConfig" / "lcm_config" / "lcm_config.py").is_file()
+
+
+def _resolve_cida_project(script_path: str, argv: list[str]) -> Path | None:
+    candidates: list[Path] = []
+    for arg in reversed(argv):
+        if arg.startswith("-"):
+            continue
+        candidate = Path(arg).expanduser()
+        if candidate.is_dir():
+            candidates.append(candidate.resolve())
+        break
+    if script_path:
+        current = Path(script_path).resolve()
+        for parent in current.parents:
+            if parent.name.lower() == "testscript":
+                candidates.append(parent.parent)
+                break
+        for parent in current.parents:
+            candidates.append(parent)
+    for candidate in candidates:
+        if _is_cida_project(candidate):
+            return candidate
+    return None
+
+
+def _load_cida_config(project_root: Path) -> PlatformConfig:
+    """Build a PlatformConfig from the CIDA lcm_config.py env_info string."""
+    cfg_path = project_root / "TestConfig" / "lcm_config" / "lcm_config.py"
+    values = _literal_config_values(cfg_path)
+    env_info = _string_dict(values.get("env_info", {}))
+    targets: dict[str, TargetConfig] = {}
+    for name, info in env_info.items():
+        if not isinstance(info, dict):
+            continue
+        conn = dict(info.get("conn") or {})
+        host = conn.get("host") or info.get("host")
+        port = conn.get("port") or info.get("port")
+        if not host or port in (None, ""):
+            continue
+        targets[str(name)] = TargetConfig(
+            name=str(name),
+            conn={"host": str(host), "port": int(port)},
+            idle_resp=str(info.get("idle_resp") or ""),
+        )
+    if not targets:
+        raise RuntimeError(f"no usable targets found in {cfg_path} env_info")
+    ftp = dict(PlatformConfig().ftp)
+    ftp_raw = _string_dict(values.get("ftp_info", {}))
+    for key in ("host", "user", "passwd"):
+        if key in ftp_raw:
+            ftp[key] = str(ftp_raw[key])
+    case_options: dict[str, Any] = {}
+    ap_eth = _string_dict(values.get("ap_eth_info", {}))
+    if all(k in ap_eth for k in ("ip", "netmask", "gateway")):
+        case_options["ap_eth_info"] = ap_eth
+    return PlatformConfig(
+        dut_id=str(values.get("env_dut_id") or "CIDA"),
+        ftp=ftp,
+        targets=targets,
+        case_options=case_options,
+    )
+
+
+def _report_cida_result(project_root: Path, number: str, result: str,
+                        begin: str, end: str) -> None:
+    """Write the CIDA result line where iAutosCore / TestLog expect it."""
+    line = f"{number} {result} {begin} {end}\r\n"
+    paths = [
+        project_root / "TestLog" / "result.txt",
+        Path.cwd() / "result.txt",
+    ]
+    if project_root.parent.name == "project":
+        paths.append(project_root.parent.parent / "workspace" / project_root.name / "result.txt")
+    seen: set[str] = set()
+    for path in paths:
+        key = str(path.resolve())
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as fp:
+                fp.write(line)
+        except OSError as exc:
+            print(f"WARN: cannot write CIDA result {path}: {exc}", file=sys.stderr)
+
+
+class IautosTestCaseFrame:
+    """Bridge to the CIDA async IAutosCase lifecycle.
+
+    Exported scripts subclass this with ``precondition_async`` /
+    ``procedure_async`` / ``postcondition_async`` and call ``startcase()`` like
+    a CIDA script.  ``_run_phase`` delegates to the embedded SwarmTest case.
+
+    ``startcase()`` supports both invocation styles:
+    - CIDA: ``python script.py <project_root>`` reads
+      ``TestConfig/lcm_config/lcm_config.py`` and writes ``result.txt``.
+    - Standalone: ``python script.py --config ...|--ipu-host ...`` runs the
+      embedded case through ``swarmtest_utils.run_cases``.
+    """
+
+    def __init__(self, testcase_name: str = "", testname: Any = "") -> None:
+        self.testcase_name = testcase_name
+        if isinstance(testname, (list, tuple)):
+            testname = testname[0] if testname else ""
+        self.testcase_number = str(testname or testcase_name)
+        self.m_result = "pass"
+        self.last_result: dict[str, Any] | None = None
+        self._case: Any = None
+        self._ctx: TestContext | None = None
+        self._logger: StepLogger | None = None
+        self._checks: CheckRecorder | None = None
+
+    async def _run_phase(self, phase: str) -> None:
+        if self._case is None:
+            raise RuntimeError("case lifecycle started before setup")
+        fn = getattr(self._case, phase, None)
+        if fn is not None:
+            await fn()
+
+    async def precondition_async(self) -> None:
+        await self._run_phase("precondition")
+
+    async def procedure_async(self) -> None:
+        await self._run_phase("procedure")
+
+    async def postcondition_async(self) -> None:
+        await self._run_phase("postcondition")
+
+    def failure(self) -> None:
+        print_stepname("4 失败")
+
+    async def _run_bridge_case(self, config: PlatformConfig, run_dir: Path,
+                               timeout_override: float = 0.0) -> dict[str, Any]:
+        cases = load_exported_cases()
+        case_cls = cases.get(self.testcase_number)
+        if case_cls is None:
+            raise RuntimeError(f"case {self.testcase_number!r} is not embedded in this script")
+        checks = CheckRecorder()
+        logger = StepLogger(run_dir / "run.log")
+        ctx = TestContext(config=config, case_name=case_cls.name, run_dir=run_dir,
+                          logger=logger, checks=checks)
+        case = case_cls(ctx)
+        self._case, self._ctx = case, ctx
+        self._logger, self._checks = logger, checks
+        t0 = asyncio.get_running_loop().time()
+        status = "passed"
+        error: str | None = None
+        self.m_result = "pass"
+        try:
+            async def body() -> None:
+                await case.setup()
+                try:
+                    await self.precondition_async()
+                    if self.m_result == "pass":
+                        await self.procedure_async()
+                finally:
+                    await self.postcondition_async()
+
+            timeout_s = timeout_override if timeout_override > 0 else float(case_cls.timeout or 600)
+            await asyncio.wait_for(body(), timeout=timeout_s)
+        except asyncio.TimeoutError:
+            status = "timeout"
+            error = f"case exceeded timeout {timeout_s}s"
+            logger.error(error)
+        except Exception as exc:
+            status = "error"
+            error = f"{type(exc).__name__}: {exc}"
+            logger.error(error, traceback=traceback.format_exc())
+        finally:
+            try:
+                await asyncio.wait_for(case.teardown(), timeout=180)
+            except Exception as exc:
+                msg = f"teardown failed: {type(exc).__name__}: {exc}"
+                logger.error(msg, traceback=traceback.format_exc())
+                if error is None:
+                    status, error = "error", msg
+            try:
+                await ctx.close_targets()
+            except Exception:
+                pass
+
+        if status == "passed" and checks.failed:
+            status = "failed"
+        if self.m_result != "pass" and status == "passed":
+            status = "failed"
+        self.m_result = "pass" if status == "passed" else "fail"
+        if self.m_result != "pass":
+            try:
+                self.failure()
+            except Exception as exc:
+                logger.error(f"failure hook failed: {type(exc).__name__}: {exc}")
+        duration = round(asyncio.get_running_loop().time() - t0, 2)
+        result = {
+            "name": case_cls.name,
+            "title": case_cls.title or case_cls.name,
+            "status": status,
+            "duration_s": duration,
+            "checks": checks.summary(),
+            "error": error,
+        }
+        logger.close()
+        self.last_result = result
+        return result
+
+    def startcase(self) -> None:
+        argv = list(sys.argv[1:])
+        standalone_flags = {
+            "--list", "--config", "--ipu-host", "--ipu-port", "--ipu-prompt",
+            "--read-timeout", "--timeout", "--log-dir", "--report", "-h", "--help",
+        }
+        if any(arg in standalone_flags or arg.startswith("--") for arg in argv):
+            from swarmtest_utils import parse_args, resolve_config, run_cases
+            args = parse_args(argv)
+            cases = load_exported_cases()
+            if args.list:
+                for name in sorted(cases):
+                    cls = cases[name]
+                    print(f"{name}\t{cls.title or ''}\t{cls.category or ''}")
+                raise SystemExit(0)
+            if self.testcase_number not in cases:
+                print(f"ERROR: case {self.testcase_number!r} is not embedded in this script",
+                      file=sys.stderr)
+                raise SystemExit(2)
+            config = resolve_config(args)
+            rc = asyncio.run(run_cases(cases, [self.testcase_number], config,
+                                       log_dir=args.log_dir, timeout=args.timeout,
+                                       report=args.report))
+            raise SystemExit(rc)
+
+        script_path = _EXPORTED_SCRIPT_PATH or (sys.argv[0] if sys.argv else "")
+        project_root = _resolve_cida_project(script_path, argv)
+        if project_root is None:
+            print("ERROR: not inside a CIDA project (TestConfig/lcm_config/lcm_config.py "
+                  "not found); pass --config <config.json> or --ipu-host <host> for "
+                  "standalone mode", file=sys.stderr)
+            raise SystemExit(2)
+        begin = time.strftime("%Y-%m-%d-%H:%M:%S")
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        run_dir = project_root / "TestLog" / "runs" / f"{self.testcase_number}_{stamp}"
+        try:
+            config = _load_cida_config(project_root)
+            asyncio.run(self._run_bridge_case(config, run_dir, 0.0))
+        except Exception as exc:
+            self.m_result = "fail"
+            print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
+        end = time.strftime("%Y-%m-%d-%H:%M:%S")
+        _report_cida_result(project_root, self.testcase_number, self.m_result, begin, end)
+        print(f"{self.testcase_number} {self.m_result} {begin} {end}")
+        raise SystemExit(0)
 
 
 async def _run_cli(args: argparse.Namespace) -> int:
