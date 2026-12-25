@@ -83,13 +83,18 @@ class TestContext:
         return d
 
     async def target(self, name: str, target_cls: Type[TargetMachine] | None = None) -> TargetMachine:
-        """Connect (once per run) to a configured target and optionally wrap it."""
-        if name in self._targets:
-            return self._targets[name]
-        lock = self._target_locks.setdefault(name, asyncio.Lock())
+        """Connect (once per run) to a configured target and optionally wrap it.
+
+        Target aliases (e.g. ``ap`` <-> ``cpu``) share one connection/cache entry
+        keyed by the resolved configured target name.
+        """
+        key = self.config.resolve_target_name(name)
+        if key in self._targets:
+            return self._targets[key]
+        lock = self._target_locks.setdefault(key, asyncio.Lock())
         async with lock:
-            if name in self._targets:
-                return self._targets[name]
+            if key in self._targets:
+                return self._targets[key]
             base_cfg: TargetConfig = self.config.target(name)
             cfg = TargetConfig(
                 name=base_cfg.name,
@@ -105,7 +110,7 @@ class TestContext:
             tm = await create_target(cfg)
             if target_cls is not None and target_cls is not TargetMachine:
                 tm = target_cls.from_parent(tm)  # type: ignore[attr-defined]
-            self._targets[name] = tm
+            self._targets[key] = tm
             self.logger.info(f"connected target '{name}' -> {cfg.conn}")
             return tm
 

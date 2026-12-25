@@ -79,6 +79,21 @@ class FirmwareConfig:
     verify_expect: str = ""
 
 
+TARGET_ALIASES: dict[str, tuple[str, ...]] = {
+    "ap": ("cpu",),
+    "cpu": ("ap",),
+}
+
+
+def resolve_target_name(targets: dict[str, Any], name: str) -> str:
+    """Return the configured target name for `name`, following TARGET_ALIASES."""
+    if name in targets:
+        return name
+    for alias in TARGET_ALIASES.get(name, ()):
+        if alias in targets:
+            return alias
+    return name
+
 def default_run_policy() -> dict[str, Any]:
     return {"timeout_s": 0, "retries": 0, "auto_diagnose": True, "tags": []}
 
@@ -117,10 +132,17 @@ class PlatformConfig:
             llm={},
         )
 
+    def resolve_target_name(self, name: str) -> str:
+        return resolve_target_name(self.targets, name)
+
+    def has_target(self, name: str) -> bool:
+        return self.resolve_target_name(name) in self.targets
+
     def target(self, name: str) -> TargetConfig:
-        if name not in self.targets:
+        key = self.resolve_target_name(name)
+        if key not in self.targets:
             raise KeyError(f"target {name!r} not in config (have: {sorted(self.targets)})")
-        return self.targets[name]
+        return self.targets[key]
 
 
 class Logger:
@@ -487,12 +509,13 @@ class TestContext:
         return d
 
     async def target(self, name: str, target_cls: Any = None) -> TargetMachine:
-        if name in self._targets:
-            return self._targets[name]
-        lock = self._target_locks.setdefault(name, asyncio.Lock())
+        key = self.config.resolve_target_name(name)
+        if key in self._targets:
+            return self._targets[key]
+        lock = self._target_locks.setdefault(key, asyncio.Lock())
         async with lock:
-            if name in self._targets:
-                return self._targets[name]
+            if key in self._targets:
+                return self._targets[key]
             base_cfg = self.config.target(name)
             cfg = TargetConfig(
                 name=base_cfg.name, conn=dict(base_cfg.conn), idle_resp=base_cfg.idle_resp,
@@ -507,7 +530,7 @@ class TestContext:
                     and hasattr(target_cls, "from_parent") \
                     and target_cls.__module__ not in ("swarmtest.framework.target_machine",):
                 tm = target_cls.from_parent(tm)
-            self._targets[name] = tm
+            self._targets[key] = tm
             self.logger.info(f"connected target '{name}' -> {cfg.conn}")
             return tm
 

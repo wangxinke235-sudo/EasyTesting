@@ -37,6 +37,22 @@ class FirmwareConfig:
     load_timeout: int = 120
     verify_expect: str = ""
 
+TARGET_ALIASES: dict[str, tuple[str, ...]] = {
+    "ap": ("cpu",),
+    "cpu": ("ap",),
+}
+
+
+def resolve_target_name(targets: dict[str, Any], name: str) -> str:
+    """Return the configured target name for `name`, following TARGET_ALIASES."""
+    if name in targets:
+        return name
+    for alias in TARGET_ALIASES.get(name, ()):
+        if alias in targets:
+            return alias
+    return name
+
+
 @dataclass
 class PlatformConfig:
     dut_id: str = "SIM-1650L-01"
@@ -69,10 +85,17 @@ class PlatformConfig:
             llm=raw.get("llm", {}),
         )
 
+    def resolve_target_name(self, name: str) -> str:
+        return resolve_target_name(self.targets, name)
+
+    def has_target(self, name: str) -> bool:
+        return self.resolve_target_name(name) in self.targets
+
     def target(self, name: str) -> TargetConfig:
-        if name not in self.targets:
+        key = self.resolve_target_name(name)
+        if key not in self.targets:
             raise KeyError(f"target {name!r} not in config (have: {sorted(self.targets)})")
-        return self.targets[name]
+        return self.targets[key]
 
 
 def default_run_policy() -> dict[str, Any]:
