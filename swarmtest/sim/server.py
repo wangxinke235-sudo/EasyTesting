@@ -35,7 +35,7 @@ IPU_COMMANDS = {
     "pmc_stat", "amu", "thermal", "inj", "dpm", "dfs", "alert", "didt",
     "ppu", "pcu", "ufs", "wdg_starve", "ecc_inject", "x2stream_test",
     "coco_press", "simctl", "int_inj", "int", "pmbus", "avsbus", "dvs",
-    "send", "sends", "djmem", "set", "try", "cpu", "power",
+    "send", "sends", "djmem", "set", "try", "cpu", "power", "float",
 }
 
 
@@ -800,15 +800,12 @@ class FirmwareSim:
                 idx = _dec(a[2]) if len(a) > 2 else 0
                 if a[1] == "clr":
                     self.state.dpm_sta_acc[idx] = 0
-                else:
-                    self.state.dpm_sta_acc[idx] += 0x100
+                    return [f"PrvStaEnergyClr OK, coreId:{idx}, totalStaticPower:0x{0x40:x}"]
+                if self.state.dpm_sta_acc[idx] == 0:
+                    self.state.dpm_sta_acc[idx] = 0x100
+                self.state.dpm_sta_acc[idx] += 0x100
                 acc = self.state.dpm_sta_acc[idx]
-                line = (f"PrvStaEnergyClr OK, coreId:{idx}, staPwrTsensorEn:0, "
-                        f"accStaEnergyL:0x{acc:x}, accStaEnergyH:0x0, roundStaEnergy:0x{0x40:x}")
-                if a[1] == "pwr":
-                    line = (f"PrvStaEnergy OK, coreId:{idx}, staPwrTsensorEn:0, "
-                            f"accStaEnergyL:0x{acc:x}, accStaEnergyH:0x0, roundStaEnergy:0x{0x40:x}")
-                return [line]
+                return [f"PrvStaEnergy OK, coreId:{idx}, totalStaticPower:0x{acc:x}"]
             if a[1] == "scale" and len(a) >= 4:
                 if len(a) == 4:
                     ref, off = _hex(a[2]) & 0xFFFFF, _hex(a[3]) & 0xFFF
@@ -833,14 +830,14 @@ class FirmwareSim:
                 self.state.dpm_dyn_acc[idx] += 0x200
                 acc = self.state.dpm_dyn_acc[idx]
                 return [f"PrvDynEnergy OK, coreId:{idx}, accDynEnergyApb:0x{acc:x}, "
-                        f"roundDynEnergy:0x40, pcuDpmEnergy:0x10, core0_dpmEnergy:0x8"]
+                        f"roundDynEnergy:0x40"]
             if a[1] == "tcxo":
                 idx = _dec(a[2]) if len(a) > 2 else 0
                 self.state.dpm_tcxo += 100
                 lo = self.state.dpm_tcxo & 0xFFFFFFFF
                 hi = (self.state.dpm_tcxo >> 32) & 0xFFFFFFFF
                 out = []
-                for i in range(4):
+                for i in range(72):
                     out.append(f"PrvDpmCnt OK, coreId:{idx}, DPMCounterId:{i}, "
                                f"DPMCounter:0x{0x100 + i:x}, DPMTcxoCntH:0x{hi:x}, DPMTcxoCntL:0x{lo:x}")
                 return out
@@ -1096,6 +1093,10 @@ class FirmwareSim:
         if not a:
             return []
         if a[0] == "dfx" and len(a) >= 2:
+            if a[1] == "sram":
+                out = [f"PPU0(0x{PPU_ATS0 + 0x60000:x}) DFX:"] + self._ppu_sram_dfx_lines()
+                out.append("")
+                return out
             ids = [_dec(a[2])] if len(a) >= 3 else list(range(len(self.state.cores)))
             out = []
             for cid in ids:
@@ -1143,6 +1144,8 @@ class FirmwareSim:
             (">>P-Channel pstate:", (reg(0x3100) >> 4) & 0x7F),
             ("TOP_PPU_CORE_PCH_FSM:", reg(0x3108)),
             ("TOP_PPU_PCSM_ST:", reg(0x3200)),
+            (">>custom_wfi:", (reg(0x3200) >> 5) & 0x3),
+            (">>custom_wfe:", (reg(0x3200) >> 3) & 0x3),
             ("TOP_PPU_PCSM_PCH_PEEK:", reg(0x3204)),
             ("TOP_PPU_PCSM_FSM:", reg(0x3208)),
             ("TOP_PPU_PWRON_INT_ST:", reg(0x320C)),
@@ -1151,7 +1154,7 @@ class FirmwareSim:
             ("TOP_PPU_CRG_CLK_GATE_ST:", reg(0x3314)),
             ("TOP_PPU_CUR_ACG2_CFG:", reg(0x3304)),
             ("TOP_PPU_CUR_FREQ_CFG:", cur),
-            ("TOP_PPU_FREQ_CNT:", reg(R_FREQ_CNT)),
+            ("TOP_PPU_FREQ_CNT:", (core.freq * 10) if core is not None else 0),
             ("TOP_PPU_SW_DFS_DONE:", sw),
             ("TOP_PPU_CRG_DIV_SET:", reg(0x1000)),
             ("TOP_PPU_CRG_DIV_SET1:", reg(R_CRG_DIV_SET1)),
@@ -1164,6 +1167,24 @@ class FirmwareSim:
             ("TOP_PPU_DFX_ASMB_STATUS:", reg(0x9014)),
             ("TOP_PPU_DFX_SYS_STATUS:", reg(R_DFX_SYS_STATUS)),
             ("TOP_PPU_SEND_STATUS:", reg(R_SEND_STATUS)),
+        ]
+        return [f"{label:<30}0x{val:x}" for label, val in rows]
+
+    @staticmethod
+    def _ppu_sram_dfx_lines() -> list[str]:
+        rows = [
+            ("PPU_DFX_PPU_TID:", 0x7),
+            ("PPU_DFX_PMC_TDEST_ID:", 0x3),
+            ("PPU_DFX_ASMB_ERR_ID:", 0x0),
+            ("PPU_DFX_ASMB_ERR_DATA0:", 0x0),
+            ("PPU_DFX_ASMB_ERR_DATA1:", 0x0),
+            ("PPU_SEND_STATUS:", 0x1),
+            ("PPU_CRG_FREQ_ST0:", 0x0),
+            ("PPU_CRG_FREQ_ST1:", 0x0),
+            ("PPU_CRG_FREQ_ST2:", 0x0),
+            ("PPU_CRG_ADJ_ST0:", 0x0),
+            ("PPU_CRG_DFS_FSM:", 0x0),
+            ("PPU_CRG_DIV_ST:", 0x0),
         ]
         return [f"{label:<30}0x{val:x}" for label, val in rows]
 
@@ -1196,7 +1217,24 @@ class FirmwareSim:
     def _cmd_ecc_inject(self, a: list[str]) -> list[str]:
         if len(a) not in (1, 2):
             return ["[ERR]ecc_test.c,1: Invalid Parameters", "ecc_inject {bit1} {<bit2>}"]
-        return ["inject reg: 0x0  with val: 0x1", "1bit ecc inject test success"]
+        if len(a) == 2:
+            return [
+                "test_ecc_check_sram_state: regval: 0x1000!",
+                "test_ecc_check_sram_state: multi ecc detected!",
+                "ecc_inject_cmd: 2bit ecc inject test success!",
+            ]
+        return [
+            "test_ecc_check_sram_state: regval: 0x800!",
+            "1bit ecc inject test success!",
+        ]
+
+    def _cmd_float(self, a: list[str]) -> list[str]:
+        return [
+            "0.5 * 10 result is 0x5",
+            "0.75 * 100 result is 0x4b",
+            "1.5 * 1000000 result is 0x16e360",
+            "float test successed!",
+        ]
 
     def _cmd_x2stream_test(self, a: list[str]) -> list[str]:
         if not a:
@@ -1273,7 +1311,7 @@ class FirmwareSim:
         if sub not in known and not sub.startswith(("all_tppu", "all_tpcu", "all_bppu", "all_bpcu")):
             return [f"[ERR]int_inj: invalid subcommand {sub}"]
         if len(a) > 1:
-            mask = _hex(a[1])
+            mask = _dec(a[1])
         else:
             mask = 0xFFFFFFFF
         if "err" in sub or "allras" in sub or "allerr" in sub:
@@ -1282,12 +1320,29 @@ class FirmwareSim:
             bit = 2
         else:
             bit = 4
+        out: list[str] = []
         if sub.startswith("all_tppu") or sub.startswith("tppu") or sub.startswith("all_tpcu") or sub.startswith("tpcu"):
             for core in self.state.cores:
                 core.regs[R_PPU_INT] = core.regs.get(R_PPU_INT, 0) | bit
         elif sub.startswith("all_bppu") or sub.startswith("bppu") or sub.startswith("all_bpcu") or sub.startswith("bpcu"):
             self.state.irq_insert_armed_global = True
-        return []
+        if sub == "all_tppu_err":
+            out.append(f"int_test_inj_cmd: inj all_tppu with err bits: 0x{mask:x}")
+        elif sub == "all_tppu":
+            out.append(f"int_test_inj_cmd: inj all_tppu with bits: 0x{mask:x}")
+        elif sub == "tppu_allras":
+            out.append("int_test_inj_cmd: inj all_tppu with all ras bits")
+        elif sub == "tppu_allerr":
+            out.append("int_test_inj_cmd: inj all_tppu with all abnormal bits")
+        elif sub == "all_bppu_err":
+            out.append(f"int_test_inj_cmd: inj all_bppu with err bits: 0x{mask:x}")
+        elif sub == "all_bppu":
+            out.append(f"int_test_inj_cmd: inj all_bppu with bits: 0x{mask:x}")
+        elif sub == "bppu_allras":
+            out.append("int_test_inj_cmd: inj all_bppu with all ras bits")
+        elif sub == "bppu_allerr":
+            out.append("int_test_inj_cmd: inj all_bppu with all abnormal bits")
+        return out
 
     def _cmd_int(self, a: list[str]) -> list[str]:
         if len(a) >= 2 and a[0] == "thermal":

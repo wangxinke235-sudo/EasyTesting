@@ -8,3 +8,10 @@
 - 项目层：`workspace/projects/<project>/knowledge/`，未纳入 git。
 - 合并规则：按名称覆盖（地址、寄存器、文档）；项目层优先，通用层补充。
 - Web 工作台“知识库”页可切换 **通用知识库 / 项目知识库** 查看与编辑。
+
+## 文档索引
+
+- [RBOS（QuickBoot Firmware）](rbos/README.md)：定位、代码结构、最短使用链路、Hi1650 家族支持总览（Hi1650Lite 未适配）。
+- [RBOS 构建、镜像与合并](rbos/build-and-artifacts.md)：构建脚本/make 目标、非安全与安全构建、产物与加载地址、merge 脚本及注意事项。
+- [RBOS 启动流程与 Shell 使用](rbos/boot-and-shell.md)：boot 镜像链、v1/v2 shell 命令与符号调用、平台内存布局、`fpga_autotest` 集成与 helper。
+- [RBOS 平台适配与 Hi1650Lite 现状](rbos/platform-porting.md)：新增平台文件清单、配置项、Hi1650 家族矩阵、Hi1650Lite 适配差距与 checklist。
