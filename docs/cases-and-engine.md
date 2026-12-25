@@ -8,6 +8,10 @@
 
 每个用例记录结构化检查点（expected/actual/detail），报告含环境信息、结果表和逐检查点明细。
 
+### 目标别名 ap / cpu
+
+`ap` 与 `cpu` 互为别名：`required_targets=('ap',)` 的用例即使配置里只有 `cpu`（或反之）也能解析到同一连接；两者同时配置时优先精确名称。连接与锁按解析后的目标名复用（同一连接），`self.targets['ap']` / `self.targets['cpu']` 均可访问。实现在 `swarmtest/framework/config.py` 的 `TARGET_ALIASES` / `resolve_target_name()` 与 `swarmtest/standalone_runtime.py`。
+
 ## 编写新用例
 
 继承 `swarmtest.cases.base.ShellCase`（旧别名 `IpuCase` 仍可用）：

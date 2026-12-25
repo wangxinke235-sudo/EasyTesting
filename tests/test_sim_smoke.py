@@ -135,3 +135,16 @@ async def test_firmware_fault_injection_breaks_register_readback(tmp_path: Path)
         assert result.checks["passed"] == 1 and result.checks["total"] == 2
     finally:
         await sim.stop()
+
+
+def test_firmware_sim_new_power_cases_support() -> None:
+    """Cover the simulator hooks added for newly ported 1650L power cases."""
+    from swarmtest.sim.server import FirmwareSim
+
+    sim = FirmwareSim()
+    assert sim.handle("pcu test tsensorPartEn cpu 0 1") == ["Success"]
+    assert sim.handle("pcu test tsensorPartEn sram 0 1") == ["Success"]
+    assert sim.handle("send 1 switch_sec_shell") == []
+    assert sim.handle("md .4 0x069e7000 0x4") == ["0x69e7000: 0x00000000 |....|"]
+    assert sim.handle("dvs broadcast 1000") == []
+    assert sim.handle("md .4 0x069e7000 0x4") == ["0x69e7000: 0x00000001 |....|"]
