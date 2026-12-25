@@ -31,7 +31,8 @@ async def prepare_sim(config: PlatformConfig, *, force_sim: bool = False) -> Any
         tc.auth = {}
         tc.idle_resp = SIM_PROMPT
         tc.read_timeout = min(tc.read_timeout, 0.4)
-        tc.post_send_delay = min(tc.post_send_delay, 0.01)
+        tc.post_send_delay = 0.0
+        tc.send_chunk_delay = 0.0
         tc.send_chunk_size = max(tc.send_chunk_size, 64)
     for name in _SIM_ALIASES:
         if name in config.targets:
@@ -42,7 +43,8 @@ async def prepare_sim(config: PlatformConfig, *, force_sim: bool = False) -> Any
             idle_resp=SIM_PROMPT,
             protocol="telnet",
             send_chunk_size=64,
-            post_send_delay=0.01,
+            post_send_delay=0.0,
+            send_chunk_delay=0.0,
             read_timeout=0.4,
         )
     return sim

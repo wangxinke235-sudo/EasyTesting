@@ -31,21 +31,8 @@ def _load_config(path: str | None) -> PlatformConfig:
 
 async def _prepare_targets(cfg: PlatformConfig, *, force_sim: bool) -> Any:
     """Start the simulator if configured and point targets at it. Returns server or None."""
-    if not (force_sim or cfg.sim.get("autostart")):
-        return None
-    from ..sim.server import SimServer
-    port = int(cfg.sim.get("port", 2323))
-    sim = SimServer(host="127.0.0.1", port=port,
-                    faults=cfg.sim.get("faults") or None)
-    await sim.start()
-    for tc in cfg.targets.values():
-        tc.conn["host"] = "127.0.0.1"
-        tc.conn["port"] = sim.port
-        tc.conn.setdefault("connect_minwait", 0.1)
-        tc.read_timeout = min(tc.read_timeout, 0.4)
-        tc.post_send_delay = min(tc.post_send_delay, 0.01)
-        tc.send_chunk_size = max(tc.send_chunk_size, 64)
-    return sim
+    from ..framework.runtime_env import prepare_sim
+    return await prepare_sim(cfg, force_sim=force_sim)
 
 
 async def _run(args: argparse.Namespace) -> int:
