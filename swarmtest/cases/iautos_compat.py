@@ -862,7 +862,15 @@ async def amu_set(rbos: Any) -> None:
 
 
 async def amu_read(ipu: Any) -> list[str]:
-    return await ipu.run_command("amu read ppu")
+    lines = await ipu.run_command("amu read ppu")
+    text = "\n".join(lines)
+    case = getattr(ipu, "case", None)
+    if case is not None:
+        case.check_assert("PPU_TOP(" in text and "AMU0" in text,
+                          f"amu read ppu 输出不完整: {text[:300]}")
+        case.check_assert(bool(re.search(r"AMU\d+\s*:\s*0x[0-9a-fA-F]+", text)),
+                          f"amu read ppu 未解析到 AMU 计数: {text[:300]}")
+    return lines
 
 
 async def amu_type_chg(ipu: Any, amu_type: AmuType) -> None:
