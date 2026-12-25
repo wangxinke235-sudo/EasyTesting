@@ -19,3 +19,7 @@ var/
 workspace/
 fpga_autotest/web/frontend/node_modules/
 fpga_autotest/web/frontend/dist/
+
+# IDE / local tooling
+.idea/
+.fixbot-mcp-server/
