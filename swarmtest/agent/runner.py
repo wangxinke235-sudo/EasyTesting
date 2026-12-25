@@ -13,6 +13,7 @@ from ..framework.engine import TestEngine
 from ..framework.knowledge import KnowledgeBase
 from .diagnose import Diagnosis, diagnose_case
 from .llm import LlmClient, LlmConfig
+from .permissions import OPERATOR_PROFILE, PermissionProfile
 from .store import AgentStore, new_agent_run_id
 
 
@@ -35,8 +36,10 @@ class AgentRunner:
         emit: Any = None,
         environment: dict[str, Any] | None = None,
         project: str | None = None,
+        permissions: PermissionProfile = OPERATOR_PROFILE,
     ) -> None:
         self.config = config
+        self.permissions = permissions
         self.environment = environment
         self.project = project
         self.store = store
@@ -83,6 +86,7 @@ class AgentRunner:
             "llm": llm_meta,
             "faults": self.config.sim.get("faults") or None,
             "environment": self.environment,
+            "permissions": self.permissions.to_dict(),
         }
         if self.project:
             meta["project"] = self.project
@@ -213,7 +217,8 @@ def make_agent_runner(config: PlatformConfig, *, store: AgentStore,
                       knowledge_dir: str | Path | None = None,
                       emit: Any = None,
                       environment: dict[str, Any] | None = None,
-                      project: str | None = None) -> AgentRunner:
+                      project: str | None = None,
+                      permissions: PermissionProfile = OPERATOR_PROFILE) -> AgentRunner:
     kb = None
     if knowledge_dir:
         try:
@@ -231,4 +236,5 @@ def make_agent_runner(config: PlatformConfig, *, store: AgentStore,
         emit=emit,
         environment=environment,
         project=project,
+        permissions=permissions,
     )

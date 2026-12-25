@@ -18,6 +18,9 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from .llm import LlmClient, LlmError
+from .permissions import (
+    CHAT_PROFILE, Capability, PermissionDenied, PermissionProfile,
+)
 
 MAX_STEPS = 8
 
@@ -108,6 +111,16 @@ CHAT_TOOLS: list[dict[str, Any]] = [
     },
 ]
 
+TOOL_CAPABILITY: dict[str, Capability] = {
+    "list_cases": Capability.CASES_READ,
+    "run_cases": Capability.RUN_CASES,
+    "get_run_status": Capability.GET_STATUS,
+    "diagnose_cases": Capability.DIAGNOSE,
+    "search_knowledge": Capability.KNOWLEDGE_READ,
+    "list_knowledge_files": Capability.KNOWLEDGE_READ,
+    "read_knowledge_file": Capability.KNOWLEDGE_READ,
+}
+
 SYSTEM_PROMPT = """你是自动化测试平台的智能助手，负责帮助用户执行测试、查看结果、定位失败和查询项目知识库。
 
 你可以调用工具：
@@ -122,7 +135,9 @@ SYSTEM_PROMPT = """你是自动化测试平台的智能助手，负责帮助用�
 2. 用户询问“状态/结果/进度”时调用 get_run_status。
 3. 用户要求“定位/分析/为什么失败”时调用 diagnose_cases 或 get_run_status，再给出根因与建议。
 4. 用户询问寄存器/地址/模块时调用 search_knowledge 并基于命中结果回答。
-5. 回答使用简体中文、简洁、具体；不要编造工具没有返回的信息。"""
+5. 回答使用简体中文、简洁、具体；不要编造工具没有返回的信息。
+6. 知识库只读：你只能检索和读取知识库（search_knowledge / list_knowledge_files / read_knowledge_file），不能新建、修改、删除或上传任何知识库文件。用户要求修改知识库时，明确说明你没有修改权限，并引导用户在“知识库”页面手动编辑。
+7. 你不能修改用例脚本、固件代码，也不能执行 git 提交；用户要求时说明当前权限不支持。"""
 
 
 @dataclass
@@ -133,15 +148,61 @@ class ChatResult:
     llm_used: bool = True
 
 
-class ChatToolbox:
-    """Tool implementations bound to the web AgentService."""
+class ChatServiceView:
+    """Narrow facade of AgentService exposed to chat tools.
 
-    def __init__(self, service: Any) -> None:
-        self.service = service
+    Only the operations the chat assistant may perform are exposed; knowledge
+    mutations (/api/knowledge/*) and file-editing capabilities are deliberately
+    absent.
+    """
+
+    def __init__(self, service: Any, profile: PermissionProfile = CHAT_PROFILE) -> None:
+        self._service = service
+        self.profile = profile
+
+    def case_index(self) -> tuple[list[Any], dict[str, Any], dict[str, list[str]]]:
+        self.profile.require(Capability.CASES_READ, "list_cases")
+        return self._service._case_index()
+
+    def start_run(self, case_names: list[str] | None) -> dict[str, Any]:
+        self.profile.require(Capability.RUN_CASES, "run_cases")
+        return self._service.start_run(case_names, sim=True, permissions=self.profile)
+
+    def list_runs(self) -> list[dict[str, Any]]:
+        self.profile.require(Capability.GET_STATUS, "list_runs")
+        return self._service.store.list_runs()
+
+    def get_run(self, run_id: str) -> dict[str, Any] | None:
+        self.profile.require(Capability.GET_STATUS, "get_run_status")
+        return self._service.store.get_run(run_id)
+
+    def get_cases(self, run_id: str) -> list[dict[str, Any]]:
+        self.profile.require(Capability.GET_STATUS, "get_cases")
+        return self._service.store.get_cases(run_id)
+
+    def knowledge_search(self, query: str) -> list[dict[str, Any]]:
+        self.profile.require(Capability.KNOWLEDGE_READ, "search_knowledge")
+        return self._service.knowledge_search(query)
+
+    def knowledge_files(self) -> list[dict[str, Any]]:
+        self.profile.require(Capability.KNOWLEDGE_READ, "list_knowledge_files")
+        return self._service.knowledge_files()
+
+    def knowledge_read(self, path: str) -> str | None:
+        self.profile.require(Capability.KNOWLEDGE_READ, "read_knowledge_file")
+        return self._service.knowledge_read(path)
+
+
+class ChatToolbox:
+    """Tool implementations bound to the narrow chat service view."""
+
+    def __init__(self, view: ChatServiceView) -> None:
+        self.view = view
+        self.profile = view.profile
         self.last_run_id: str | None = None
 
     def _case_index(self) -> tuple[list[Any], dict[str, Any], dict[str, list[str]]]:
-        _, by_name, tags = self.service._case_index()
+        _, by_name, tags = self.view.case_index()
         return list(by_name), by_name, tags
 
     def list_cases(self) -> str:
@@ -166,22 +227,21 @@ class ChatToolbox:
         unknown = [n for n in names if n not in case_names]
         if unknown:
             return json.dumps({"error": f"unknown cases: {unknown}"}, ensure_ascii=False)
-        started = self.service.start_run(names or None, sim=True)
+        started = self.view.start_run(names or None)
         self.last_run_id = started["run_id"]
         return json.dumps(started, ensure_ascii=False)
 
     def get_run_status(self, run_id: str | None = None) -> str:
-        store = self.service.store
         rid = run_id or self.last_run_id
         if rid is None:
-            runs = store.list_runs()
+            runs = self.view.list_runs()
             if not runs:
                 return json.dumps({"error": "no runs yet"}, ensure_ascii=False)
             rid = runs[0]["run_id"]
-        run = store.get_run(rid)
+        run = self.view.get_run(rid)
         if run is None:
             return json.dumps({"error": f"run {rid} not found"}, ensure_ascii=False)
-        cases = store.get_cases(rid)
+        cases = self.view.get_cases(rid)
         return json.dumps({
             "run_id": rid,
             "status": run["status"],
@@ -200,9 +260,9 @@ class ChatToolbox:
     def diagnose_cases(self, cases: list[str] | None = None) -> str:
         names = list(cases or [])
         if not names:
-            runs = self.service.store.list_runs()
+            runs = self.view.list_runs()
             for run in runs:
-                failed = [c["case_name"] for c in self.service.store.get_cases(run["run_id"])
+                failed = [c["case_name"] for c in self.view.get_cases(run["run_id"])
                           if c["status"] != "passed"]
                 if failed:
                     names = failed
@@ -212,20 +272,36 @@ class ChatToolbox:
         return self.run_cases(cases=names)
 
     def search_knowledge(self, query: str) -> str:
-        hits = self.service.knowledge_search(query)
+        hits = self.view.knowledge_search(query)
         return json.dumps(hits[:8], ensure_ascii=False)
 
     def list_knowledge_files(self) -> str:
-        files = self.service.knowledge_files()
+        files = self.view.knowledge_files()
         return json.dumps([f["path"] for f in files], ensure_ascii=False)
 
     def read_knowledge_file(self, path: str) -> str:
-        content = self.service.knowledge_read(path)
+        content = self.view.knowledge_read(path)
         if content is None:
             return json.dumps({"error": f"file {path!r} not found"}, ensure_ascii=False)
         return content[:6000]
 
+    @staticmethod
+    def _denied(name: str, capability: Capability | None, reason: str) -> str:
+        return json.dumps({
+            "error": reason,
+            "denied": True,
+            "tool": name,
+            "capability": capability.value if capability else None,
+        }, ensure_ascii=False)
+
     def call(self, name: str, args: dict[str, Any]) -> str:
+        capability = TOOL_CAPABILITY.get(name)
+        if capability is None:
+            return self._denied(name, None, f"unknown tool {name!r}")
+        try:
+            self.profile.require(capability, f"tool {name}")
+        except PermissionDenied as exc:
+            return self._denied(name, capability, str(exc))
         try:
             if name == "list_cases":
                 return self.list_cases()
@@ -245,7 +321,9 @@ class ChatToolbox:
                 return self.list_knowledge_files()
             if name == "read_knowledge_file":
                 return self.read_knowledge_file(str(args.get("path", "")))
-            return json.dumps({"error": f"unknown tool {name!r}"}, ensure_ascii=False)
+            return self._denied(name, capability, f"unknown tool {name!r}")
+        except PermissionDenied as exc:
+            return self._denied(name, capability, str(exc))
         except Exception as exc:  # noqa: BLE001
             return json.dumps({"error": f"{type(exc).__name__}: {exc}"}, ensure_ascii=False)
 
@@ -308,7 +386,16 @@ def run_chat_agent(
                 args = {}
             emit({"type": "tool_start", "tool": name, "args": args})
             output = toolbox.call(name, args)
-            called.append({"tool": name, "args": args, "output": output[:500]})
+            entry: dict[str, Any] = {"tool": name, "args": args, "output": output[:500]}
+            try:
+                parsed_output = json.loads(output)
+            except (json.JSONDecodeError, TypeError):
+                parsed_output = None
+            if isinstance(parsed_output, dict) and parsed_output.get("denied"):
+                entry["denied"] = True
+                emit({"type": "tool_denied", "tool": name,
+                      "error": str(parsed_output.get("error", ""))})
+            called.append(entry)
             emit({"type": "tool_end", "tool": name, "output": output[:300]})
             messages.append({
                 "role": "tool",

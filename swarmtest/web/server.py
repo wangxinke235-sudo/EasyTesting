@@ -32,6 +32,10 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
+from ..agent.permissions import (
+    CHAT_PROFILE, Capability, KNOWLEDGE_EDITOR_PROFILE, OPERATOR_PROFILE,
+    PermissionProfile,
+)
 from ..agent.runner import AgentRunner, make_agent_runner
 from ..agent.store import AgentStore, new_agent_run_id
 from ..cases import registry as case_registry
@@ -616,7 +620,9 @@ class AgentService:
                 out.append(p.relative_to(root).as_posix())
         return out
 
-    def knowledge_mkdir(self, rel: str, scope: str | None = None) -> Path:
+    def knowledge_mkdir(self, rel: str, scope: str | None = None, *,
+                        actor: PermissionProfile) -> Path:
+        actor.require(Capability.KNOWLEDGE_WRITE, "knowledge_mkdir")
         root = self.knowledge_root(scope).resolve()
         root.mkdir(parents=True, exist_ok=True)
         rel = rel.strip().strip("/")
@@ -630,7 +636,9 @@ class AgentService:
         target.mkdir(parents=True, exist_ok=True)
         return target
 
-    def knowledge_rmdir(self, rel: str, scope: str | None = None) -> bool:
+    def knowledge_rmdir(self, rel: str, scope: str | None = None, *,
+                        actor: PermissionProfile) -> bool:
+        actor.require(Capability.KNOWLEDGE_WRITE, "knowledge_rmdir")
         root = self.knowledge_root(scope).resolve()
         rel = rel.strip().strip("/")
         if not rel:
@@ -665,7 +673,9 @@ class AgentService:
             return None
         return p.read_text(encoding="utf-8", errors="replace")
 
-    def knowledge_write(self, rel: str, content: str, scope: str | None = None) -> Path:
+    def knowledge_write(self, rel: str, content: str, scope: str | None = None, *,
+                        actor: PermissionProfile) -> Path:
+        actor.require(Capability.KNOWLEDGE_WRITE, "knowledge_write")
         root = self.knowledge_root(scope).resolve()
         root.mkdir(parents=True, exist_ok=True)
         target = (root / rel).resolve()
@@ -677,7 +687,9 @@ class AgentService:
         target.write_text(content, encoding="utf-8")
         return target
 
-    def knowledge_upload(self, rel: str, data: bytes, scope: str | None = None) -> Path:
+    def knowledge_upload(self, rel: str, data: bytes, scope: str | None = None, *,
+                         actor: PermissionProfile) -> Path:
+        actor.require(Capability.KNOWLEDGE_WRITE, "knowledge_upload")
         root = self.knowledge_root(scope).resolve()
         root.mkdir(parents=True, exist_ok=True)
         target = (root / rel).resolve()
@@ -689,7 +701,9 @@ class AgentService:
         target.write_bytes(data)
         return target
 
-    def knowledge_delete(self, rel: str, scope: str | None = None) -> bool:
+    def knowledge_delete(self, rel: str, scope: str | None = None, *,
+                         actor: PermissionProfile) -> bool:
+        actor.require(Capability.KNOWLEDGE_WRITE, "knowledge_delete")
         p = self.knowledge_path(rel, scope)
         if p is None:
             return False
@@ -700,7 +714,10 @@ class AgentService:
                   sim: bool | None = None, client_id: str | None = None,
                   faults: list[dict[str, Any]] | None = None,
                   environment_id: str | None = None,
-                  prefix: str | None = None) -> dict[str, Any]:
+                  prefix: str | None = None,
+                  permissions: PermissionProfile | None = None) -> dict[str, Any]:
+        profile = permissions or OPERATOR_PROFILE
+        profile.require(Capability.RUN_CASES, "start_run")
         if self._registry is not None:
             all_cases, by_name = self._registry.cases, self._registry.by_name
         else:
@@ -741,7 +758,8 @@ class AgentService:
         runner = make_agent_runner(cfg, store=self.store, run_id=run_id,
                                    knowledge_dir=self.knowledge_dir,
                                    project=project_name or None,
-                                   environment=env_used.to_dict(redact=True) if env_used else None)
+                                   environment=env_used.to_dict(redact=True) if env_used else None,
+                                   permissions=profile)
         with self._lock:
             self._runners[run_id] = runner
 
@@ -857,7 +875,7 @@ class AgentService:
                            client_id: str | None = None,
                            conversation_id: int | None = None) -> dict[str, Any]:
         """Like handle_chat but streams model reasoning/tool events via `emit`."""
-        from ..agent.chat_agent import ChatToolbox, run_chat_agent
+        from ..agent.chat_agent import ChatServiceView, ChatToolbox, run_chat_agent
         from ..agent.llm import LlmClient, LlmConfig, LlmError
         _, by_name, tags = self._case_index()
         llm_cfg = LlmConfig.from_dict(self.effective_llm_config(client_id))
@@ -870,7 +888,8 @@ class AgentService:
             history = [m for m in self.store.chat_history(
                 limit=24, conversation_id=user_msg["conversation_id"]) if m["id"] != user_msg["id"]]
             try:
-                result = run_chat_agent(message, history, ChatToolbox(self), llm,
+                result = run_chat_agent(message, history,
+                                        ChatToolbox(ChatServiceView(self)), llm,
                                         on_event=emit)
             except LlmError as exc:
                 fallback = self._rule_chat(message, user_msg, by_name, tags, llm,
@@ -930,7 +949,7 @@ class AgentService:
                     client_id: str | None = None,
                     conversation_id: int | None = None) -> dict[str, Any]:
         from ..agent.chat import classify_intent
-        from ..agent.chat_agent import ChatToolbox, run_chat_agent
+        from ..agent.chat_agent import ChatServiceView, ChatToolbox, run_chat_agent
         from ..agent.llm import LlmClient, LlmConfig, LlmError
         all_cases, by_name, tags = self._case_index()
         llm_cfg = LlmConfig.from_dict(self.effective_llm_config(client_id))
@@ -943,7 +962,8 @@ class AgentService:
             history = [m for m in self.store.chat_history(
                 limit=24, conversation_id=user_msg["conversation_id"]) if m["id"] != user_msg["id"]]
             try:
-                result = run_chat_agent(message, history, ChatToolbox(self), llm)
+                result = run_chat_agent(message, history,
+                                        ChatToolbox(ChatServiceView(self)), llm)
             except LlmError as exc:
                 fallback = self._rule_chat(message, user_msg, by_name, tags, llm,
                                            client_id=client_id)
@@ -983,7 +1003,8 @@ class AgentService:
                 else:
                     reply = f"将运行标签 {intent.tag} 的 {len(names)} 个用例…"
             if "error" not in extra:
-                started = self.start_run(names or None, sim=True, client_id=client_id)
+                started = self.start_run(names or None, sim=True, client_id=client_id,
+                                         permissions=CHAT_PROFILE)
                 extra["run_id"] = started["run_id"]
                 extra["cases"] = started["cases"]
                 if not reply:
@@ -1009,13 +1030,15 @@ class AgentService:
                 else:
                     reply = "最近运行没有失败用例；请指定要定位的用例，例如：定位 CASE_ID"
             if names and "run_id" not in extra and "没有" not in reply:
-                started = self.start_run(names, sim=True, client_id=client_id)
+                started = self.start_run(names, sim=True, client_id=client_id,
+                                         permissions=CHAT_PROFILE)
                 extra["run_id"] = started["run_id"]
                 extra["cases"] = started["cases"]
                 if "重新运行" not in reply:
                     reply = f"将运行并定位：{', '.join(names)}\n已启动运行 {started['run_id']}"
             elif names:
-                started = self.start_run(names, sim=True, client_id=client_id)
+                started = self.start_run(names, sim=True, client_id=client_id,
+                                         permissions=CHAT_PROFILE)
                 extra["run_id"] = started["run_id"]
                 extra["cases"] = started["cases"]
                 reply = f"{reply}\n已启动运行 {started['run_id']}"
@@ -1380,7 +1403,7 @@ def _make_handler(service: AgentService):
                     self._send_json({"error": "missing path"}, 400)
                     return
                 try:
-                    service.knowledge_mkdir(rel, scope)
+                    service.knowledge_mkdir(rel, scope, actor=KNOWLEDGE_EDITOR_PROFILE)
                 except ValueError as exc:
                     self._send_json({"error": str(exc)}, 400)
                     return
@@ -1391,7 +1414,8 @@ def _make_handler(service: AgentService):
                 rel = str(body.get("path", "")).strip()
                 scope = body.get("scope")
                 try:
-                    ok = service.knowledge_rmdir(rel, scope) if rel else False
+                    ok = (service.knowledge_rmdir(rel, scope, actor=KNOWLEDGE_EDITOR_PROFILE)
+                          if rel else False)
                 except ValueError as exc:
                     self._send_json({"error": str(exc)}, 400)
                     return
@@ -1405,7 +1429,8 @@ def _make_handler(service: AgentService):
                     self._send_json({"error": "missing path"}, 400)
                     return
                 try:
-                    service.knowledge_write(rel, str(body.get("content", "")), scope)
+                    service.knowledge_write(rel, str(body.get("content", "")), scope,
+                                            actor=KNOWLEDGE_EDITOR_PROFILE)
                 except ValueError as exc:
                     self._send_json({"error": str(exc)}, 400)
                     return
@@ -1432,7 +1457,7 @@ def _make_handler(service: AgentService):
                     return
                 scope = str(qs_get(self.path, "scope") or "") or None
                 try:
-                    service.knowledge_upload(rel, data, scope)
+                    service.knowledge_upload(rel, data, scope, actor=KNOWLEDGE_EDITOR_PROFILE)
                 except ValueError as exc:
                     self._send_json({"error": str(exc)}, 400)
                     return
@@ -1441,7 +1466,9 @@ def _make_handler(service: AgentService):
             if path == "/api/knowledge/delete":
                 body = self._read_body()
                 rel = str(body.get("path", "")).strip()
-                ok = service.knowledge_delete(rel, body.get("scope")) if rel else False
+                ok = (service.knowledge_delete(rel, body.get("scope"),
+                                               actor=KNOWLEDGE_EDITOR_PROFILE)
+                      if rel else False)
                 self._send_json({"deleted": ok}, 200 if ok else 404)
                 return
             if path == "/api/environments":
