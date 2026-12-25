@@ -166,6 +166,7 @@ class SimState:
         self.reg32_values: dict[int, int] = {}
         self.ap_crashed: bool = False
         self.uart_dead: bool = False
+        self.pcu_int_latched: bool = False
         # Optional firmware-bug emulation: PPU register offset -> (and_mask, or_mask).
         self.fault_masks: dict[int, tuple[int, int, str]] = {}
         self.fault_events: list[str] = []
@@ -246,6 +247,8 @@ class SimState:
         return self._apply_fault(addr, value)
 
     def _read_word_raw(self, addr: int) -> int:
+        if addr == 0x069E7000:
+            return 1 if self.pcu_int_latched else 0
         hit = self.ppu_core_for(addr)
         if hit is not None:
             idx, off = hit

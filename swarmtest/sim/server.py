@@ -1168,8 +1168,12 @@ class FirmwareSim:
         return [f"{label:<30}0x{val:x}" for label, val in rows]
 
     def _cmd_pcu(self, a: list[str]) -> list[str]:
-        if a and a[0] == "dfx":
+        if not a:
             return []
+        if a[0] == "dfx":
+            return []
+        if a[0] == "test" and len(a) >= 5 and a[1] == "tsensorPartEn":
+            return ["Success"]
         return ["[ERR]ppu_pcu_cmd.c,1: Invalid Parameters"]
 
     def _cmd_ufs(self, a: list[str]) -> list[str]:
@@ -1335,6 +1339,7 @@ class FirmwareSim:
             for core in self.state.cores:
                 core.freq = freq
                 core.dfs_done = True
+            self.state.pcu_int_latched = True
             return []
         if a[0] == "ocldo":
             if len(a) >= 3 and a[1] == "broadcast":
@@ -1432,7 +1437,7 @@ class FirmwareSim:
                    "gic_auto_basic_test0_init", "gic_sgi_test_005",
                    "say_hello", "core_enter_wfi",
                    "ScmiNotifyTfInit", "ScmiHikpCmdSend",
-                   "l3d_show_all_counter"}
+                   "l3d_show_all_counter", "switch_sec_shell"}
         if name in allowed:
             return []
         return [f"[ERR]send: unsupported payload {name}"]
