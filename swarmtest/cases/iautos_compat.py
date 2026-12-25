@@ -716,7 +716,7 @@ class IAutosCaseBase(TestCase):
         return bool(self.ctx.config.sim.get("active"))
 
     async def setup(self) -> None:
-        missing = [role for role in self.required_targets if role not in self.ctx.config.targets]
+        missing = [role for role in self.required_targets if not self.ctx.config.has_target(role)]
         if missing:
             raise RuntimeError(
                 f"case {self.name!r} requires target(s) {missing}; "
