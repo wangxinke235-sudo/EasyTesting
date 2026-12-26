@@ -19,7 +19,11 @@ from typing import Any, Callable
 
 from .llm import LlmClient, LlmError
 
-MAX_STEPS = 8
+MAX_STEPS = 16
+FORCE_FINAL_PROMPT = (
+    "已达到工具调用步数上限，请不要再调用工具。"
+    "请基于以上所有工具返回结果，直接给出面向用户的最终回答。"
+)
 
 CHAT_TOOLS: list[dict[str, Any]] = [
     {
@@ -280,19 +284,25 @@ def run_chat_agent(
 
     called: list[dict[str, Any]] = []
     for step in range(MAX_STEPS):
+        force_final = step == MAX_STEPS - 1
         emit({"type": "step", "step": step + 1})
+        if force_final:
+            messages.append({"role": "user", "content": FORCE_FINAL_PROMPT})
+        tools = None if force_final else CHAT_TOOLS
         if on_event is not None:
             reply = llm.chat_stream(
-                messages, tools=CHAT_TOOLS,
+                messages, tools=tools,
                 on_reasoning=lambda t: emit({"type": "thinking", "text": t}),
                 on_content=lambda t: emit({"type": "answer", "text": t}),
             )
         else:
-            reply = llm.chat(messages, tools=CHAT_TOOLS)
+            reply = llm.chat(messages, tools=tools)
         tool_calls = reply.get("tool_calls") or []
-        if not tool_calls:
+        if force_final or not tool_calls:
             content = (reply.get("content") or "").strip()
             if not content:
+                if force_final:
+                    raise LlmError(f"chat agent exceeded {MAX_STEPS} tool steps")
                 content = "（模型没有返回内容）"
             return ChatResult(reply=content, run_id=toolbox.last_run_id,
                               tool_calls=called, llm_used=True)
