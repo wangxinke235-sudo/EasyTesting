@@ -9,30 +9,42 @@ from ..framework.case import TestContext
 from ..framework.knowledge import KnowledgeBase
 from ..framework.target_machine import TargetMachine
 
-# Read-only probes are always safe to run during diagnosis; anything else is
-# only replayed when explicitly allowed.
-READ_ONLY_PREFIXES = (
-    "md ", "cur_freq", "temp dumpall", "temp tempall", "temp max_history",
-    "ppu dfx", "pmu", "amu read", "pmc_stat", "thermal read", "dpm scale",
-    "dfs status", "dfs crg", "simctl info", "cat ", "ls",
-)
+# Only trusted templates reach the console. No shell/path/string interpolation.
+PROBES = {
+    "frequency": "cur_freq", "statistics": "pmc_stat", "history": "temp max_history",
+    "image": "simctl info", "dfx": "ppu dfx all",
+    **{f"{op}_{area}": f"temp {op} {area}" for op in ("dumpall", "tempall")
+       for area in ("core", "uncore", "sram")},
+    **{f"amu_{area}": f"amu read {area}" for area in ("ppu", "datamem")},
+    **{f"thermal_{area}": f"thermal read {area}" for area in ("ppu", "datamem", "tsensor")},
+}
 
 
-def is_read_only_command(cmd: str) -> bool:
-    c = cmd.strip()
-    return any(c == p.strip() or c.startswith(p) for p in READ_ONLY_PREFIXES)
+def probe_command(args):
+    if not isinstance(args, dict):
+        raise ValueError("PROBE_DENIED")
+    if set(args) == {"action"} and isinstance(args["action"], str) and args["action"] in PROBES:
+        return PROBES[args["action"]]
+    if set(args) == {"action", "address"} and args["action"] == "read_word":
+        addr = args["address"]
+        if type(addr) is int and 0 <= addr <= 0xfffffffc and addr % 4 == 0:
+            return f"md .4 0x{addr:08x} 0x4"
+    raise ValueError("PROBE_DENIED")
 
 
 TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
-            "name": "run_command",
-            "description": "Send a command to the DUT console (e.g. md 0x7c73300, cur_freq, temp dumpall core) and return its output lines.",
+            "name": "probe",
+            "description": "Run a named read-only probe. Only read_word takes a uint32 aligned address.",
             "parameters": {
-                "type": "object",
-                "properties": {"command": {"type": "string", "description": "Shell command to send"}},
-                "required": ["command"],
+                "type": "object", "additionalProperties": False,
+                "properties": {
+                    "action": {"enum": [*PROBES, "read_word"]},
+                    "address": {"type": "integer", "minimum": 0, "maximum": 4294967292, "multipleOf": 4},
+                },
+                "required": ["action"],
             },
         },
     },
@@ -104,7 +116,9 @@ class AgentToolkit:
         self.target = tm
         return tm
 
-    async def run_command(self, command: str, *, timeout: int = 15) -> str:
+    async def probe(self, args: dict) -> str:
+        command = probe_command(args)
+        timeout = 15
         if self.target is None:
             await self.connect()
         assert self.target is not None
@@ -155,16 +169,8 @@ class AgentToolkit:
             return f"error: {type(exc).__name__}: {exc}"
 
     async def _call_inner(self, name: str, args: dict[str, Any]) -> str:
-        if name == "run_command":
-            cmd = str(args.get("command", "")).strip()
-            if not cmd:
-                return "error: empty command"
-            if not is_read_only_command(cmd):
-                return (
-                    f"error: {cmd!r} is not a read-only probe. "
-                    f"Allowed prefixes: {', '.join(READ_ONLY_PREFIXES)}"
-                )
-            return await self.run_command(cmd)
+        if name == "probe":
+            return await self.probe(args)
         if name == "search_knowledge":
             return self.search_knowledge(str(args.get("query", "")))
         if name == "resolve_address":
@@ -173,4 +179,4 @@ class AgentToolkit:
             return self.read_knowledge_doc(str(args.get("name", "")))
         if name == "read_case_source":
             return self.read_case_source(str(args.get("name", "")))
-        return f"error: unknown tool {name!r}"
+        return "error: PROBE_DENIED"

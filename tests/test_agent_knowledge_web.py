@@ -248,7 +248,9 @@ async def test_agent_runner_pass_and_failure_analysis(tmp_path: Path, monkeypatc
     kb_root = init_knowledge_dir(tmp_path / "kb")
     store = AgentStore(tmp_path / "agent.db")
     run_id = new_agent_run_id()
+    from fpga_autotest.agent.access import Access
     runner = make_agent_runner(cfg, store=store, run_id=run_id, knowledge_dir=kb_root)
+    runner.access = Access("tester", "local", "cli", frozenset({"read", "run"}), run_id)
     sim = await prepare_sim(cfg, force_sim=True)
     try:
         result = await runner.run([StatusCase])
@@ -265,6 +267,7 @@ async def test_agent_runner_pass_and_failure_analysis(tmp_path: Path, monkeypatc
     store2 = AgentStore(tmp_path / "agent2.db")
     run_id2 = new_agent_run_id()
     runner2 = make_agent_runner(cfg, store=store2, run_id=run_id2, knowledge_dir=kb_root)
+    runner2.access = Access("tester", "local", "cli", frozenset({"read", "run"}), run_id2)
     sim2 = await prepare_sim(cfg, force_sim=True)
     try:
         result2 = await runner2.run([_FailingCase])
@@ -282,13 +285,15 @@ async def test_agent_runner_pass_and_failure_analysis(tmp_path: Path, monkeypatc
 # ---- web API --------------------------------------------------------------
 
 @pytest.fixture()
-def web_server(tmp_path: Path):
+def web_server(tmp_path: Path, identities):
     cfg = _local_config()
     cfg.sim["port"] = 0
     kb_root = init_knowledge_dir(tmp_path / "kb")
     from fpga_autotest.framework.project import CaseRegistry
     reg = CaseRegistry(cases=[StatusCase], by_name={StatusCase.name: StatusCase})
     service = AgentService(cfg, data_dir=tmp_path / "var", knowledge_dir=kb_root, registry=reg)
+    service.clients = identities
+    service.common_knowledge_dir = tmp_path / "common"
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), _make_handler(service))
     port = httpd.server_address[1]
     t = threading.Thread(target=httpd.serve_forever, daemon=True)
@@ -323,7 +328,7 @@ def test_serve_web_reports_port_in_use_clearly(tmp_path: Path, capsys: pytest.Ca
 
 def test_web_api_cases_knowledge_and_run(web_server) -> None:
     base, service = web_server
-    s = requests.Session()
+    s = service.clients["operator"]
     s.trust_env = False
     assert s.get(f"{base}/api/health", timeout=5).json()["ok"] is True
     cases = s.get(f"{base}/api/cases", timeout=5).json()
@@ -361,7 +366,7 @@ def test_web_api_cases_knowledge_and_run(web_server) -> None:
 
 def test_case_logs_endpoint_and_detail(web_server, tmp_path: Path) -> None:
     base, service = web_server
-    s = requests.Session()
+    s = service.clients["operator"]
     s.trust_env = False
     resp = s.post(f"{base}/api/agent/run",
                   json={"cases": ["LOCAL_STATUS"], "sim": True}, timeout=5)
@@ -388,7 +393,7 @@ def test_case_logs_endpoint_and_detail(web_server, tmp_path: Path) -> None:
 
 def test_knowledge_file_crud_and_chat(web_server) -> None:
     base, service = web_server
-    s = requests.Session()
+    s = service.clients["operator"]
     s.trust_env = False
     files = s.get(f"{base}/api/knowledge/files", timeout=5).json()["files"]
     assert any(f["path"] == "project.yaml" for f in files)
@@ -478,7 +483,7 @@ class _FakeChatLlmHandler(BaseHTTPRequestHandler):
 
 def test_ai_chat_tool_loop_and_llm_settings(web_server) -> None:
     base, service = web_server
-    s = requests.Session()
+    s = service.clients["operator"]
     s.trust_env = False
     # default: not configured
     st = s.get(f"{base}/api/settings/llm", timeout=5).json()["llm"]
@@ -566,7 +571,7 @@ class _FakeStreamLlmHandler(BaseHTTPRequestHandler):
 
 def test_chat_stream_endpoint_emits_thinking_and_answer(web_server) -> None:
     base, service = web_server
-    s = requests.Session()
+    s = service.clients["operator"]
     s.trust_env = False
     _FakeStreamLlmHandler.calls = []
     _FakeStreamLlmHandler.mode = "final"
@@ -597,7 +602,7 @@ def test_chat_stream_endpoint_emits_thinking_and_answer(web_server) -> None:
 
 def test_llm_settings_scoped_per_client_and_no_secret_leak(web_server) -> None:
     base, service = web_server
-    s = requests.Session()
+    s = service.clients["operator"]
     s.trust_env = False
     # two browser tabs = two client ids
     a = {"X-Client-Id": "tab-a"}
@@ -631,7 +636,7 @@ def test_llm_settings_scoped_per_client_and_no_secret_leak(web_server) -> None:
 
 def test_chat_conversations_history_and_new_command(web_server) -> None:
     base, service = web_server
-    s = requests.Session()
+    s = service.clients["operator"]
     s.trust_env = False
     # default conversation exists
     convs = s.get(f"{base}/api/chat/conversations", timeout=5).json()
@@ -677,7 +682,7 @@ def test_environment_store_and_api(web_server, tmp_path: Path) -> None:
     project_root = tmp_path / "proj"
     project_root.mkdir()
     service.environment_store = EnvironmentStore(project_root, "demo")
-    s = requests.Session()
+    s = service.clients["operator"]
     s.trust_env = False
 
     # empty initially
@@ -744,7 +749,7 @@ def test_environment_store_and_api(web_server, tmp_path: Path) -> None:
 
 def test_knowledge_folder_crud(web_server) -> None:
     base, service = web_server
-    s = requests.Session()
+    s = service.clients["operator"]
     s.trust_env = False
     mk = s.post(f"{base}/api/knowledge/folder", json={"path": "docs/sub/part"}, timeout=5)
     assert mk.status_code == 200
@@ -781,7 +786,7 @@ def test_interrupted_runs_marked_on_startup(tmp_path: Path) -> None:
 
 def test_discover_models_with_fake_endpoint(web_server) -> None:
     base, service = web_server
-    s = requests.Session()
+    s = service.clients["operator"]
     s.trust_env = False
 
     class _Models(BaseHTTPRequestHandler):

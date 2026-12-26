@@ -3,6 +3,7 @@ import { Play, RefreshCw, Search, Square, CheckSquare, ListChecks, BookOpen, His
 import { api } from "./api";
 import { Badge, Btn, Panel, SectionTitle } from "./ui";
 import ChatPanel from "./components/ChatPanel";
+import { Recovery } from "./components/DiagnosticPatches";
 import CaseDetail from "./components/CaseDetail";
 import KnowledgeView from "./components/KnowledgeView";
 import PlatformView from "./components/PlatformView";
@@ -136,6 +137,19 @@ export default function App() {
       setView("runs");
       await loadRuns();
       await openRun(res.run_id);
+    } catch (e) { alert("启动失败：" + e.message); }
+  }
+
+  async function startRepair() {
+    const name = run.meta.cases[0];
+    const targets = run.repair_targets;
+    if (!targets || !window.confirm(`授权本次隔离修复 ${name}？\n用例日志 · ${targets.case.join("、")}\n模拟固件 · ${targets.firmware.join("、")}\n仅修改隔离副本，最多两轮。保留原始失败记录。`)) return;
+    try {
+      const data = await api(`/api/agent/runs/${encodeURIComponent(run.run_id)}/repair`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ case_id: name, sim: true, targets: ["case", "firmware"] }),
+      });
+      await openRun(data.run_id);
     } catch (e) { alert("启动失败：" + e.message); }
   }
 
@@ -308,6 +322,20 @@ export default function App() {
                   </div>
                 </Panel>
 
+                {run.meta?.source_run_id && <Btn onClick={() => openRun(run.meta.source_run_id)}>
+                  查看原始失败记录 · {run.meta.source_run_id}
+                </Btn>}
+                {run.repair_disabled !== undefined && <div className="mb-3 flex items-center gap-2">
+                  <Btn variant="primary" disabled={!!run.repair_disabled} onClick={startRepair}>隔离修复并复测</Btn>
+                  <span className="text-xs text-gray-600">{({
+                    REPAIR_DISABLED: "项目未开启修复",
+                    REPAIR_DENIED: "需要项目修复和补丁查看权限",
+                    BASELINE_REQUIRED: "缺少可复现基线，请单选已配置的模拟器用例重新采集",
+                    MODEL_LOOP_DISABLED: "工具循环未启用或模型未配置",
+                    FAILED_SIM_REQUIRED: "仅支持已完成的模拟器失败记录",
+                  })[run.repair_disabled] || run.repair_disabled}</span>
+                </div>}
+                <Recovery data={run.diagnostics} />
                 {run.final_analysis && (
                   <Panel className="mb-3 border-l-4 border-l-[var(--accent)] p-4">
                     <SectionTitle>最终分析</SectionTitle>

@@ -23,14 +23,19 @@ import asyncio
 import errno
 import json
 import mimetypes
+import re
+from ..agent.access import Access, Denied, authenticate
+from .knowledge_writer import edit
 import sys
 import threading
 import time
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+from ..agent import archive, recovery, repair
 from ..agent.runner import AgentRunner, make_agent_runner
 from ..agent.store import AgentStore, new_agent_run_id
 from ..cases import registry as case_registry
@@ -116,16 +121,24 @@ class AgentService:
         self.data_dir = Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.store = AgentStore(self.data_dir / "agent.db")
+        from ..framework.project import load_project
+        try:
+            self.workspace = load_project()
+        except FileNotFoundError:
+            self.workspace = None
+        self.project = self.workspace.name if self.workspace else "local"
+        self.store._execute("INSERT OR IGNORE INTO settings VALUES ('bound_project', ?)",
+                            (json.dumps(self.project),))
+        self.store._conn.commit()
+        if self.store.get_setting("bound_project") != self.project:
+            self.store.close()
+            raise ValueError("PROJECT_DATA_DIR_MISMATCH")
+        recovery.recover(self.store, archive.publish)
         self.store.mark_interrupted_runs()
         if knowledge_dir:
             self.knowledge_dir = Path(knowledge_dir)
         else:
-            try:
-                from ..framework.project import load_project
-                kd = load_project().knowledge_dir
-                self.knowledge_dir = kd if kd.is_dir() else DEFAULT_KNOWLEDGE_DIR
-            except FileNotFoundError:
-                self.knowledge_dir = DEFAULT_KNOWLEDGE_DIR
+            self.knowledge_dir = self.workspace.knowledge_dir if self.workspace else DEFAULT_KNOWLEDGE_DIR
         self.common_knowledge_dir = Path(COMMON_KNOWLEDGE_DIR)
         self._runners: dict[str, AgentRunner] = {}
         self._threads: dict[str, threading.Thread] = {}
@@ -136,12 +149,9 @@ class AgentService:
     # ---- platform / environment management ------------------------------
     def _resolve_environment_store(self):
         from ..framework.environment import EnvironmentStore
-        try:
-            from ..framework.project import load_project
-            project = load_project()
-        except FileNotFoundError:
-            return None
-        return EnvironmentStore(project.root, project.name)
+        if self.workspace:
+            return EnvironmentStore(self.workspace.root, self.workspace.name)
+        return None
 
     def _env_json(self, env, *, include_config_summary: bool = False) -> dict[str, Any]:
         data = env.to_dict(redact=True)
@@ -291,6 +301,8 @@ class AgentService:
         if kb is None:
             return None
         summary = kb.summary()
+        summary.pop("root", None)
+        summary.pop("common_root", None)
         return summary
 
     def knowledge_search(self, query: str) -> list[dict[str, Any]]:
@@ -306,7 +318,7 @@ class AgentService:
             return []
         out: list[dict[str, Any]] = []
         for p in sorted(root.rglob("*")):
-            if not p.is_file() or p.name.startswith("."):
+            if not p.is_file() or p.is_symlink() or p.name.startswith("."):
                 continue
             rel = p.relative_to(root).as_posix()
             st = p.stat()
@@ -327,41 +339,17 @@ class AgentService:
                 out.append(p.relative_to(root).as_posix())
         return out
 
-    def knowledge_mkdir(self, rel: str, scope: str | None = None) -> Path:
-        root = self.knowledge_root(scope).resolve()
-        root.mkdir(parents=True, exist_ok=True)
-        rel = rel.strip().strip("/")
-        if not rel:
-            raise ValueError("missing folder path")
-        target = (root / rel).resolve()
-        try:
-            target.relative_to(root)
-        except ValueError as exc:
-            raise ValueError("invalid folder path") from exc
-        target.mkdir(parents=True, exist_ok=True)
-        return target
+    def knowledge_mkdir(self, rel, scope=None, *, access=None):
+        return edit(self, access, "mkdir", rel, scope)
 
-    def knowledge_rmdir(self, rel: str, scope: str | None = None) -> bool:
-        root = self.knowledge_root(scope).resolve()
-        rel = rel.strip().strip("/")
-        if not rel:
-            return False
-        target = (root / rel).resolve()
-        try:
-            target.relative_to(root)
-        except ValueError:
-            return False
-        if not target.is_dir() or target == root:
-            return False
-        try:
-            target.rmdir()  # only empty directories
-        except OSError:
-            raise ValueError("目录非空，请先删除其中的文件")
-        return True
+    def knowledge_rmdir(self, rel, scope=None, *, access=None):
+        return edit(self, access, "rmdir", rel, scope)
 
     def knowledge_path(self, rel: str, scope: str | None = None) -> Path | None:
         root = self.knowledge_root(scope).resolve()
         target = (root / rel).resolve()
+        if Path(rel).is_absolute() or target != (root / rel) or target.is_symlink():
+            return None
         try:
             target.relative_to(root)
         except ValueError:
@@ -376,46 +364,71 @@ class AgentService:
             return None
         return p.read_text(encoding="utf-8", errors="replace")
 
-    def knowledge_write(self, rel: str, content: str, scope: str | None = None) -> Path:
-        root = self.knowledge_root(scope).resolve()
-        root.mkdir(parents=True, exist_ok=True)
-        target = (root / rel).resolve()
-        try:
-            target.relative_to(root)
-        except ValueError as exc:
-            raise ValueError("invalid knowledge path") from exc
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content, encoding="utf-8")
-        return target
+    def knowledge_write(self, rel, content, scope=None, *, access=None):
+        return edit(self, access, "save", rel, scope, content.encode("utf-8"))
 
-    def knowledge_upload(self, rel: str, data: bytes, scope: str | None = None) -> Path:
-        root = self.knowledge_root(scope).resolve()
-        root.mkdir(parents=True, exist_ok=True)
-        target = (root / rel).resolve()
-        try:
-            target.relative_to(root)
-        except ValueError as exc:
-            raise ValueError("invalid knowledge path") from exc
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
-        return target
+    def knowledge_upload(self, rel, data, scope=None, *, access=None):
+        return edit(self, access, "upload", rel, scope, data)
 
-    def knowledge_delete(self, rel: str, scope: str | None = None) -> bool:
-        p = self.knowledge_path(rel, scope)
-        if p is None:
-            return False
-        p.unlink()
-        return True
+    def knowledge_delete(self, rel, scope=None, *, access=None):
+        return edit(self, access, "delete", rel, scope)
+
+    def visible_runs(self, access):
+        return [r for r in self.store.list_runs() if self.can_view(r, access)]
+
+    def can_view(self, run, access):
+        meta = run["meta"]
+        owner = meta.get("access") or {}
+        return (access.project == self.project == owner.get("project", self.project)
+                and (not meta.get("source_run_id") or "patch" in access.actions))
+
+    def start_repair(self, source, access, body):
+        run = self.store.get_run(source)
+        code = repair.reason(self, access, run)
+        if not code and (set(body) != {"case_id", "sim", "targets"} or body.get("sim") is not True
+                         or body.get("targets") != ["case", "firmware"]
+                         or run["meta"]["cases"] != [body.get("case_id")]):
+            code = "INVALID_REPAIR_SCOPE"
+        if code:
+            self.store.audit(access, "repair", code)
+            raise Denied(code)
+        ticket = access.narrow("repair", task=new_agent_run_id(), environment="sim")
+        return repair.Experiment(self, ticket, body["case_id"], run).start()
 
     def start_run(self, case_names: list[str] | None = None, *,
                   sim: bool | None = None, client_id: str | None = None,
                   faults: list[dict[str, Any]] | None = None,
-                  environment_id: str | None = None) -> dict[str, Any]:
-        if self._registry is not None:
+                  environment_id: str | None = None, access: Access | None = None) -> dict[str, Any]:
+        if not access or access.project != self.project:
+            raise Denied("RUN_DENIED")
+        if sim is not None and type(sim) is not bool:
+            raise ValueError("INVALID_SIM_FLAG")
+        if case_names is not None and (not isinstance(case_names, list)
+                                       or not all(isinstance(n, str) for n in case_names)):
+            raise ValueError("INVALID_CASE")
+        access.require("run", "RUN_DENIED")
+        isolated = access.source == "chat"
+        if not case_names and repair.policy(self).get("cases"):
+            names = list(self._case_index()[1])
+            if len(names) == 1:
+                case_names = names
+        if (case_names and len(case_names) == 1
+                and case_names[0] in repair.policy(self).get("cases", {})):
+            if (sim is not True or environment_id or faults
+                    or (self.environment_store and self.environment_store.active())):
+                raise Denied("SIM_ONLY")
+            ticket = access.narrow(access.source, task=new_agent_run_id(), environment="sim")
+            ticket = replace(ticket, actions=ticket.actions.intersection({"read", "run"}))
+            return repair.Experiment(self, ticket, case_names[0]).start()
+        if isolated:
+            from ..agent.sandbox import available
+            available()
+            all_cases, by_name, _ = self._case_index()
+        elif self._registry is not None:
             all_cases, by_name = self._registry.cases, self._registry.by_name
         else:
-            case_registry.reload_registry()
-            all_cases, by_name = case_registry.ALL_CASES, case_registry.CASE_BY_NAME
+            registry = self.workspace.load_cases() if self.workspace else case_registry.case_metadata(None)
+            all_cases, by_name = registry.cases, registry.by_name
         if case_names:
             unknown = [n for n in case_names if n not in by_name]
             if unknown:
@@ -423,13 +436,15 @@ class AgentService:
             cases = [by_name[n] for n in case_names]
         else:
             cases = list(all_cases)
+        if any(not re.fullmatch(r"[\w.-]{1,100}", c.name) or c.name.startswith(".") for c in cases):
+            raise ValueError("INVALID_CASE")
         run_id = new_agent_run_id()
 
         # deep-copy config so simulator redirection does not leak between runs
         import copy
         env_used = None
         store = self.environment_store
-        if store is not None:
+        if store is not None and not isolated:
             env = store.get(environment_id) if environment_id else store.active()
             if env is not None:
                 env_used = env
@@ -437,6 +452,17 @@ class AgentService:
             cfg = store.overlay_config(self.config, env_used)
         else:
             cfg = copy.deepcopy(self.config)
+        if isolated:
+            cfg = PlatformConfig(ftp={}, sim={"autostart": True}, case_options=cfg.case_options)
+            sim = True
+        if environment_id and env_used is None:
+            raise Denied("INVALID_ENVIRONMENT")
+        if not sim and not total_is_sim(cfg):
+            access.require("hardware", "HARDWARE_DENIED")
+        access = access.narrow(access.source, task=run_id,
+                               environment=env_used.id if env_used else ("sim" if sim or total_is_sim(cfg) else "hardware"))
+        # Runners can execute the selected test and diagnose, never edit or repair.
+        access = replace(access, actions=access.actions.intersection({"read", "run", "hardware"}))
         # per-tab LLM override takes precedence over environment/project config
         cfg.llm = {**(cfg.llm or {}), **self.effective_llm_config(client_id)}
         if faults:
@@ -445,13 +471,15 @@ class AgentService:
         runner = make_agent_runner(cfg, store=self.store, run_id=run_id,
                                    knowledge_dir=self.knowledge_dir,
                                    environment=env_used.to_dict(redact=True) if env_used else None)
+        runner.access = access
+        runner.reserve(cases)
         with self._lock:
             self._runners[run_id] = runner
 
         def _worker() -> None:
             try:
                 async def _go() -> None:
-                    sim_server = await prepare_sim(cfg, force_sim=bool(sim))
+                    sim_server = None if isolated else await prepare_sim(cfg, force_sim=bool(sim))
                     try:
                         await runner.run(cases)
                     finally:
@@ -471,11 +499,8 @@ class AgentService:
         return {"run_id": run_id, "cases": [c.name for c in cases]}
 
     def _case_index(self) -> tuple[list[Any], dict[str, Any], dict[str, list[str]]]:
-        if self._registry is not None:
-            all_cases, by_name = self._registry.cases, self._registry.by_name
-        else:
-            case_registry.reload_registry()
-            all_cases, by_name = case_registry.ALL_CASES, case_registry.CASE_BY_NAME
+        reg = self._registry or case_registry.case_metadata(self.workspace)
+        all_cases, by_name = reg.cases, reg.by_name
         tags: dict[str, list[str]] = {}
         for cls in all_cases:
             for tag in getattr(cls, "tags", ()) or ():
@@ -556,48 +581,6 @@ class AgentService:
             "scope": "client" if client_id and self.store.get_setting(self._llm_setting_key(client_id)) else "shared",
         }
 
-    def handle_chat_stream(self, message: str, emit: Any, *, use_ai: bool = True,
-                           client_id: str | None = None,
-                           conversation_id: int | None = None) -> dict[str, Any]:
-        """Like handle_chat but streams model reasoning/tool events via `emit`."""
-        from ..agent.chat_agent import ChatToolbox, run_chat_agent
-        from ..agent.llm import LlmClient, LlmConfig, LlmError
-        _, by_name, tags = self._case_index()
-        llm_cfg = LlmConfig.from_dict(self.effective_llm_config(client_id))
-        llm = LlmClient(llm_cfg) if llm_cfg.usable else None
-        user_msg = self.store.add_chat("user", message, conversation_id=conversation_id)
-        new_conv = self._new_conversation_reply(message, user_msg, conversation_id)
-        if new_conv is not None:
-            return new_conv
-        if use_ai and llm is not None:
-            history = [m for m in self.store.chat_history(
-                limit=24, conversation_id=user_msg["conversation_id"]) if m["id"] != user_msg["id"]]
-            try:
-                result = run_chat_agent(message, history, ChatToolbox(self), llm,
-                                        on_event=emit)
-            except LlmError as exc:
-                fallback = self._rule_chat(message, user_msg, by_name, tags, llm,
-                                           client_id=client_id)
-                fallback["reply"]["content"] += f"\n（AI 调用失败，已使用规则指令：{exc}）"
-                fallback["ai_error"] = str(exc)
-                emit({"type": "error", "error": str(exc)})
-                return fallback
-            topic = _chat_topic("ai", message=message, tool_calls=result.tool_calls)
-            self._apply_topic(user_msg, topic)
-            extra: dict[str, Any] = {
-                "intent": "ai",
-                "ai_used": True,
-                "tool_calls": result.tool_calls,
-                "topic": topic,
-                "conversation_id": user_msg["conversation_id"],
-            }
-            if result.run_id:
-                extra["run_id"] = result.run_id
-            reply_msg = self.store.add_chat("assistant", result.reply, result.run_id, topic=topic,
-                                            conversation_id=user_msg["conversation_id"])
-            return {"message": user_msg, "reply": reply_msg, **extra}
-        return self._rule_chat(message, user_msg, by_name, tags, llm, client_id=client_id)
-
     def _apply_topic(self, user_msg: dict[str, Any], topic: str) -> None:
         """Persist the per-exchange topic and auto-name the conversation."""
         self.store.set_chat_topic(user_msg["id"], topic)
@@ -629,51 +612,76 @@ class AgentService:
         return {"message": user_msg, "reply": reply_msg, "intent": "new_conversation",
                 "topic": topic, "conversation_id": conv["id"]}
 
-    def handle_chat(self, message: str, *, use_ai: bool = True,
-                    client_id: str | None = None,
-                    conversation_id: int | None = None) -> dict[str, Any]:
-        from ..agent.chat import classify_intent
-        from ..agent.chat_agent import ChatToolbox, run_chat_agent
+    def handle_chat_stream(self, message, emit, **kwargs):
+        return self.handle_chat(message, emit=emit, **kwargs)
+
+    def handle_chat(self, message: str, *, use_ai=True, client_id=None,
+                    conversation_id=None, emit=None, access=None):
+        from ..agent.chat_agent import ChatPorts, ChatToolbox, run_chat_agent
         from ..agent.llm import LlmClient, LlmConfig, LlmError
-        all_cases, by_name, tags = self._case_index()
-        llm_cfg = LlmConfig.from_dict(self.effective_llm_config(client_id))
-        llm = LlmClient(llm_cfg) if llm_cfg.usable else None
+        if not access:
+            access = authenticate(self.project, None)
+        if access.project != self.project:
+            raise Denied("ACCESS_DENIED")
+        access = access.narrow("chat", environment="sim")
+        access.require("read")
+        _, by_name, tags = self._case_index()
         user_msg = self.store.add_chat("user", message, conversation_id=conversation_id)
         new_conv = self._new_conversation_reply(message, user_msg, conversation_id)
         if new_conv is not None:
             return new_conv
-        if use_ai and llm is not None:
+
+        def refuse(code):
+            self.store.audit(access, "chat.tool", code)
+            text = code + " · 对话仅能查询资料和运行获授权的模拟测试。知识库修改请生成 Markdown 草稿，由有权限的人到知识库页确认保存。"
+            reply = self.store.add_chat("assistant", text, conversation_id=user_msg["conversation_id"])
+            return dict(message=user_msg, reply=reply, intent="denied", error=code,
+                        conversation_id=user_msg["conversation_id"])
+
+        if (re.search(r"补进|写入|更新|修改|删除|添加到|保存|上传|改写|追加|新建|覆盖", message)
+                and re.search(r"知识库|文档|寄存器|公共库|项目库", message)):
+            return refuse("KB_WRITE_DENIED")
+        if re.search(r"隔离修复|自动修复|改码|刷写|应用补丁", message):
+            return refuse("REPAIR_DENIED")
+
+        ports = ChatPorts(self._case_index,
+                          lambda names: self.start_run(names, sim=True, client_id=client_id, access=access),
+                          lambda: self.visible_runs(access), self.store.get_cases,
+                          self.knowledge_search, self.knowledge_files, self.knowledge_read,
+                          lambda: self.store.audit(access, "chat.tool", "KB_WRITE_DENIED"))
+        cfg = LlmConfig.from_dict(self.effective_llm_config(client_id))
+        if use_ai and cfg.usable and access.actor != "anonymous":
             history = [m for m in self.store.chat_history(
                 limit=24, conversation_id=user_msg["conversation_id"]) if m["id"] != user_msg["id"]]
+            toolbox = ChatToolbox(ports)
             try:
-                result = run_chat_agent(message, history, ChatToolbox(self), llm)
-            except LlmError as exc:
-                fallback = self._rule_chat(message, user_msg, by_name, tags, llm,
-                                           client_id=client_id)
-                fallback["reply"]["content"] += f"\n（AI 调用失败，已使用规则指令：{exc}）"
-                fallback["ai_error"] = str(exc)
-                return fallback
-            topic = _chat_topic("ai", message=message, tool_calls=result.tool_calls)
-            self._apply_topic(user_msg, topic)
-            extra: dict[str, Any] = {
-                "intent": "ai",
-                "ai_used": True,
-                "tool_calls": result.tool_calls,
-                "topic": topic,
-                "conversation_id": user_msg["conversation_id"],
-            }
-            if result.run_id:
-                extra["run_id"] = result.run_id
-            reply_msg = self.store.add_chat("assistant", result.reply, result.run_id, topic=topic,
+                result = run_chat_agent(message, history, toolbox, LlmClient(cfg), on_event=emit)
+            except (LlmError, ValueError, TypeError, AttributeError):
+                if toolbox.last_run_id:
+                    from ..agent.chat_agent import ChatResult
+                    result = ChatResult("已启动运行 " + toolbox.last_run_id, toolbox.last_run_id)
+                else:
+                    result = None
+                    if emit:
+                        emit({"type": "error", "error": "AI 调用失败，已使用规则指令"})
+            if result:
+                topic = _chat_topic("ai", message=message, tool_calls=result.tool_calls)
+                self._apply_topic(user_msg, topic)
+                reply = self.store.add_chat("assistant", result.reply, result.run_id, topic=topic,
                                             conversation_id=user_msg["conversation_id"])
-            return {"message": user_msg, "reply": reply_msg, **extra}
-        return self._rule_chat(message, user_msg, by_name, tags, llm, client_id=client_id)
+                return dict(message=user_msg, reply=reply, intent="ai", ai_used=True,
+                            tool_calls=result.tool_calls, topic=topic, run_id=result.run_id,
+                            conversation_id=user_msg["conversation_id"])
+        try:
+            return self._rule_chat(message, user_msg, by_name, tags, ports)
+        except Denied as exc:
+            return refuse(str(exc))
 
     def _rule_chat(self, message: str, user_msg: dict[str, Any],
                    by_name: dict[str, Any], tags: dict[str, list[str]],
-                   llm: Any = None, client_id: str | None = None) -> dict[str, Any]:
+                   ports) -> dict[str, Any]:
         from ..agent.chat import classify_intent
-        intent = classify_intent(message, list(by_name), tags, llm)
+        intent = classify_intent(message, list(by_name), tags)
         reply = intent.reply
         extra: dict[str, Any] = {"intent": intent.action}
         if intent.action == "run":
@@ -686,7 +694,7 @@ class AgentService:
                 else:
                     reply = f"将运行标签 {intent.tag} 的 {len(names)} 个用例…"
             if "error" not in extra:
-                started = self.start_run(names or None, sim=True, client_id=client_id)
+                started = ports.start(names or None)
                 extra["run_id"] = started["run_id"]
                 extra["cases"] = started["cases"]
                 if not reply:
@@ -697,7 +705,7 @@ class AgentService:
             names = intent.cases
             if not names:
                 # latest run's failed cases
-                runs = self.store.list_runs()
+                runs = ports.runs()
                 failed: list[str] = []
                 run_id = None
                 for run in runs:
@@ -712,18 +720,18 @@ class AgentService:
                 else:
                     reply = "最近运行没有失败用例；请指定要定位的用例，例如：定位 CASE_ID"
             if names and "run_id" not in extra and "没有" not in reply:
-                started = self.start_run(names, sim=True, client_id=client_id)
+                started = ports.start(names)
                 extra["run_id"] = started["run_id"]
                 extra["cases"] = started["cases"]
                 if "重新运行" not in reply:
                     reply = f"将运行并定位：{', '.join(names)}\n已启动运行 {started['run_id']}"
             elif names:
-                started = self.start_run(names, sim=True, client_id=client_id)
+                started = ports.start(names)
                 extra["run_id"] = started["run_id"]
                 extra["cases"] = started["cases"]
                 reply = f"{reply}\n已启动运行 {started['run_id']}"
         elif intent.action == "status":
-            runs = self.store.list_runs()
+            runs = ports.runs()
             if not runs:
                 reply = "还没有运行记录。"
             else:
@@ -776,6 +784,41 @@ class AgentService:
 
 
 def _make_handler(service: AgentService):
+    def guarded(handle):
+        def request(self):
+            path = urlparse(self.path).path
+            try:
+                self.access = authenticate(service.project, self.headers.get("Authorization"))
+                self.access.require("read")
+                requested_project = qs_get(self.path, "project")
+                if requested_project and requested_project != service.project:
+                    raise Denied("ACCESS_DENIED")
+                if self.command != "GET":
+                    origin = self.headers.get("Origin")
+                    if (self.headers.get("Sec-Fetch-Site") == "cross-site" or
+                            (origin and urlparse(origin).netloc != self.headers.get("Host"))):
+                        raise Denied("ORIGIN_DENIED")
+                    if (path.startswith(("/api/environments", "/api/settings/"))
+                            or path in ("/api/chat/clear", "/api/chat/conversations/delete")):
+                        self.access.require("manage")
+                    if path.endswith("/cancel"):
+                        self.access.require("run")
+                if path.startswith("/api/agent/runs/"):
+                    rid = path.split("/")[4]
+                    run = service.store.get_run(rid)
+                    if (not run or not service.can_view(run, self.access)
+                            or ("/patches" in path and "patch" not in self.access.actions)):
+                        return self._send_json({"error": "not found"}, 404)
+                return handle(self)
+            except Denied as exc:
+                if str(exc) == "RESOURCE_BUSY":
+                    return self._send_json({"error": "RESOURCE_BUSY"}, 409)
+                service.store.audit(getattr(self, "access", None), "http", str(exc))
+                return self._send_json({"error": str(exc)}, 401 if str(exc) == "AUTH_REQUIRED" else 403)
+            except (TypeError, ValueError):
+                return self._send_json({"error": "INVALID_REQUEST"}, 400)
+        return request
+
     class Handler(BaseHTTPRequestHandler):
         server_version = "FpgaAutotest/1.0"
 
@@ -785,6 +828,8 @@ def _make_handler(service: AgentService):
         def _send_json(self, obj: Any, status: int = 200) -> None:
             body = json.dumps(obj, ensure_ascii=False, default=str).encode("utf-8")
             self.send_response(status)
+            if status == 401:
+                self.send_header("WWW-Authenticate", 'Basic realm="EasyTesting"')
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
@@ -813,10 +858,13 @@ def _make_handler(service: AgentService):
             raw = self.rfile.read(length)
             try:
                 data = json.loads(raw.decode("utf-8"))
+                if isinstance(data, dict) and data.get("project", service.project) != service.project:
+                    raise Denied("ACCESS_DENIED")
                 return data if isinstance(data, dict) else {}
             except json.JSONDecodeError:
                 return {}
 
+        @guarded
         def do_GET(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
             path = parsed.path
@@ -853,11 +901,7 @@ def _make_handler(service: AgentService):
                                  "environment": active_env})
                 return
             if path == "/api/cases":
-                if service._registry is not None:
-                    all_cases = service._registry.cases
-                else:
-                    case_registry.reload_registry()
-                    all_cases = case_registry.ALL_CASES
+                all_cases, _, _ = service._case_index()
                 self._send_json([
                     {"name": c.name, "title": c.title, "tags": list(c.tags),
                      "description": getattr(c, "description", ""),
@@ -937,7 +981,29 @@ def _make_handler(service: AgentService):
                 self._send_json({"query": q, "hits": service.knowledge_search(q)})
                 return
             if path == "/api/agent/runs":
-                self._send_json({"runs": service.store.list_runs()})
+                self._send_json({"runs": service.visible_runs(self.access)})
+                return
+            match = re.fullmatch(r"/api/agent/runs/([^/]+)/patches(?:/([a-f0-9]{32})(/download)?)?", path)
+            if match:
+                run_id, pid, download = match.groups()
+                if not pid:
+                    self._send_json(archive.summary(service.store, run_id, qs.get("case", [None])[0]))
+                    return
+                try:
+                    payload = archive.patch_response(service.store, run_id, pid, bool(download))
+                except OSError:
+                    self._send_json({"error": "not found"}, 404)
+                    return
+                if not download:
+                    self._send_json(payload)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Disposition", f'attachment; filename="{pid}.patch"')
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
                 return
             if path.startswith("/api/agent/runs/") and "/cases/" in path and path.endswith("/logs"):
                 rest = path[len("/api/agent/runs/"):-len("/logs")]
@@ -969,6 +1035,12 @@ def _make_handler(service: AgentService):
                 if run is None:
                     self._send_json({"error": "run not found"}, 404)
                     return
+                if run.get("verdict") == "fail" and not run["meta"].get("source_run_id"):
+                    run["repair_disabled"] = repair.reason(service, self.access, run)
+                    if run["repair_disabled"] is None:
+                        run["repair_targets"] = repair.grants_for(service, run["meta"]["cases"][0])
+                if "patch" in self.access.actions:
+                    run["diagnostics"] = archive.summary(service.store, run_id)
                 self._send_json({
                     "run": run,
                     "cases": service.store.get_cases(run_id),
@@ -977,6 +1049,7 @@ def _make_handler(service: AgentService):
                 return
             self._send_json({"error": "not found"}, 404)
 
+        @guarded
         def do_PUT(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
             path = parsed.path
@@ -995,9 +1068,14 @@ def _make_handler(service: AgentService):
                 return
             self._send_json({"error": "not found"}, 404)
 
+        @guarded
         def do_POST(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
             path = parsed.path
+            match = re.fullmatch(r"/api/agent/runs/([^/]+)/repair", path)
+            if match:
+                self._send_json(service.start_repair(match[1], self.access, self._read_body()), 202)
+                return
             if path == "/api/agent/run":
                 body = self._read_body()
                 cases = body.get("cases") or None
@@ -1007,7 +1085,7 @@ def _make_handler(service: AgentService):
                     res = service.start_run(cases, sim=body.get("sim"),
                                             client_id=self._client_id(),
                                             faults=body.get("faults"),
-                                            environment_id=body.get("environment_id"))
+                                            environment_id=body.get("environment_id"), access=self.access)
                 except ValueError as exc:
                     self._send_json({"error": str(exc)}, 400)
                     return
@@ -1015,6 +1093,9 @@ def _make_handler(service: AgentService):
                 return
             if path.startswith("/api/agent/runs/") and path.endswith("/cancel"):
                 run_id = path[len("/api/agent/runs/"):-len("/cancel")]
+                run = service.store.get_run(run_id)
+                if run and run["meta"].get("source_run_id"):
+                    self.access.require("repair")
                 ok = service.cancel_run(run_id)
                 self._send_json({"cancelled": ok}, 200 if ok else 404)
                 return
@@ -1026,7 +1107,7 @@ def _make_handler(service: AgentService):
                     self._send_json({"error": "missing path"}, 400)
                     return
                 try:
-                    service.knowledge_mkdir(rel, scope)
+                    service.knowledge_mkdir(rel, scope, access=self.access)
                 except ValueError as exc:
                     self._send_json({"error": str(exc)}, 400)
                     return
@@ -1037,7 +1118,7 @@ def _make_handler(service: AgentService):
                 rel = str(body.get("path", "")).strip()
                 scope = body.get("scope")
                 try:
-                    ok = service.knowledge_rmdir(rel, scope) if rel else False
+                    ok = service.knowledge_rmdir(rel, scope, access=self.access) if rel else False
                 except ValueError as exc:
                     self._send_json({"error": str(exc)}, 400)
                     return
@@ -1051,7 +1132,7 @@ def _make_handler(service: AgentService):
                     self._send_json({"error": "missing path"}, 400)
                     return
                 try:
-                    service.knowledge_write(rel, str(body.get("content", "")), scope)
+                    service.knowledge_write(rel, str(body.get("content", "")), scope, access=self.access)
                 except ValueError as exc:
                     self._send_json({"error": str(exc)}, 400)
                     return
@@ -1078,7 +1159,7 @@ def _make_handler(service: AgentService):
                     return
                 scope = str(qs_get(self.path, "scope") or "") or None
                 try:
-                    service.knowledge_upload(rel, data, scope)
+                    service.knowledge_upload(rel, data, scope, access=self.access)
                 except ValueError as exc:
                     self._send_json({"error": str(exc)}, 400)
                     return
@@ -1087,7 +1168,7 @@ def _make_handler(service: AgentService):
             if path == "/api/knowledge/delete":
                 body = self._read_body()
                 rel = str(body.get("path", "")).strip()
-                ok = service.knowledge_delete(rel, body.get("scope")) if rel else False
+                ok = service.knowledge_delete(rel, body.get("scope"), access=self.access) if rel else False
                 self._send_json({"deleted": ok}, 200 if ok else 404)
                 return
             if path == "/api/environments":
@@ -1189,11 +1270,11 @@ def _make_handler(service: AgentService):
                     res = service.handle_chat_stream(
                         message, _emit, use_ai=body.get("use_ai", True),
                         client_id=self._client_id(),
-                        conversation_id=conv_id,
+                        conversation_id=conv_id, access=self.access,
                     )
                     _emit({"type": "done", "result": res})
-                except Exception as exc:  # noqa: BLE001
-                    _emit({"type": "error", "error": f"{type(exc).__name__}: {exc}"})
+                except Exception:
+                    _emit({"type": "error", "error": "CHAT_FAILED"})
                 return
             if path == "/api/chat":
                 body = self._read_body()
@@ -1205,7 +1286,7 @@ def _make_handler(service: AgentService):
                 conv_id = int(conv_id) if str(conv_id or "").isdigit() else None
                 res = service.handle_chat(message, use_ai=body.get("use_ai", True),
                                           client_id=self._client_id(),
-                                          conversation_id=conv_id)
+                                          conversation_id=conv_id, access=self.access)
                 self._send_json(res)
                 return
             if path == "/api/chat/conversations":
@@ -1234,13 +1315,20 @@ def _make_handler(service: AgentService):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
-            self.send_header("Connection", "keep-alive")
+            self.send_header("Connection", "close")
+            self.close_connection = True
             self.end_headers()
             sent_seq = last_event_id
             deadline = time.time() + 900
             try:
                 while time.time() < deadline:
+                    try:
+                        current = authenticate(service.project, self.headers.get("Authorization"))
+                    except Denied:
+                        break
                     run = service.store.get_run(run_id)
+                    if not run or not service.can_view(run, current):
+                        break
                     events = service.store.get_events(run_id)
                     for ev in events:
                         if ev["seq"] > sent_seq:
@@ -1289,6 +1377,10 @@ def serve_web(config: PlatformConfig, *, host: str = "127.0.0.1", port: int = 80
         pass
     finally:
         httpd.server_close()
+        for rid in list(service._runners):
+            service.cancel_run(rid)
+        for thread in list(service._threads.values()):
+            thread.join()
         service.store.close()
 
 

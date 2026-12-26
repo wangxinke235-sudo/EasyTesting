@@ -11,6 +11,7 @@ from ..framework.checks import CheckRecorder
 from ..framework.config import PlatformConfig
 from ..framework.engine import TestEngine
 from ..framework.knowledge import KnowledgeBase
+from .access import Access, Denied
 from .diagnose import Diagnosis, diagnose_case
 from .llm import LlmClient, LlmConfig
 from .store import AgentStore, new_agent_run_id
@@ -35,6 +36,8 @@ class AgentRunner:
         emit: Any = None,
         environment: dict[str, Any] | None = None,
     ) -> None:
+        self.access: Access | None = None
+        self._ticket: Access | None = None
         self.config = config
         self.environment = environment
         self.store = store
@@ -45,6 +48,7 @@ class AgentRunner:
         self._emit = emit
         self._seq = 1
         self._cancelled = False
+        self._reserved = False
         self.case_results: list[dict[str, Any]] = []
         self.diagnoses: dict[str, Diagnosis] = {}
 
@@ -69,19 +73,47 @@ class AgentRunner:
             except Exception:  # noqa: BLE001
                 pass
 
-    async def run(self, case_classes: list[Type[TestCase]]) -> dict[str, Any]:
+    def _authorize(self) -> Access:
+        ticket = self.access
+        if (not isinstance(ticket, Access) or not ticket.actor or not ticket.project
+                or not ticket.environment or ticket.task != self.run_id
+                or (self._reserved and ticket != self._ticket)
+                or (ticket.source == "chat" and ticket.environment != "sim")):
+            raise Denied("RUN_DENIED")
+        ticket.require("read", "RUN_DENIED")
+        ticket.require("run", "RUN_DENIED")
+        return ticket
+
+    def reserve(self, case_classes: list[Type[TestCase]]) -> None:
+        """Persist source before dispatch, including simulator startup failures."""
+        ticket = self._authorize()
+        if self._reserved:
+            return
+        self._ticket = ticket
         llm_meta = None
         if self.llm is not None and self.llm.cfg.usable:
             # audit which model was used; never record credentials
             llm_meta = {"model": self.llm.cfg.model, "tool_loop": self.llm.cfg.tool_loop}
+        self._case_map = {cls.name: cls for cls in case_classes}
+        summary = self.kb.summary() if self.kb else None
+        if summary:
+            summary.pop("root", None)
+            summary.pop("common_root", None)
+        self.store.claim(self.run_id)
         self.store.create_run(self.run_id, meta={
+            "access": ticket.metadata(),
             "cases": [c.name for c in case_classes],
             "dut_id": self.config.dut_id,
-            "knowledge": self.kb.summary() if self.kb else None,
+            "knowledge": summary,
             "llm": llm_meta,
             "faults": self.config.sim.get("faults") or None,
-            "environment": self.environment,
+            "environment": ({"id": self.environment.get("id"), "name": self.environment.get("name"),
+                             "dut": self.environment.get("dut")} if self.environment else None),
         })
+        self._reserved = True
+
+    async def run(self, case_classes: list[Type[TestCase]]) -> dict[str, Any]:
+        self.reserve(case_classes)
         self.event("run_start", f"开始执行 {len(case_classes)} 个用例",
                    f"run_id={self.run_id}")
 
@@ -117,9 +149,17 @@ class AgentRunner:
         title = getattr(cls, "title", name)
         t0 = asyncio.get_running_loop().time()
         self.event("case_start", f"开始用例 {name}", title, {"case": name, "seq": seq})
-        engine = TestEngine(self.config, self.run_root)
+        engine = None
         try:
-            result = await engine.run_case(cls)
+            ticket = self._authorize()
+            if ticket.source == "chat":
+                from .sandbox import chat_case
+                opts = self.config.case_options
+                retries = opts.get(name, {}).get("retries", opts.get("retries", 0))
+                result = await asyncio.to_thread(chat_case, cls, ticket, retries, lambda: self._cancelled)
+            else:
+                engine = TestEngine(self.config, self.run_root)
+                result = await engine.run_case(cls)
         except Exception as exc:  # noqa: BLE001
             self.event("case_error", f"用例 {name} 执行异常", f"{type(exc).__name__}: {exc}")
             self.store.upsert_case(self.run_id, name, seq, "error",
@@ -127,9 +167,10 @@ class AgentRunner:
                                    f"{type(exc).__name__}: {exc}", {})
             self.case_results.append({"name": name, "title": title, "status": "error",
                                       "duration_s": 0.0, "error": str(exc), "checks": {}})
-            engine.close()
             return
-        engine.close()
+        finally:
+            if engine:
+                engine.close()
 
         status = result.status
         self.event(
@@ -137,7 +178,7 @@ class AgentRunner:
             f"用例 {name} -> {status}",
             f"{result.checks.get('passed', 0)}/{result.checks.get('total', 0)} 检查点通过"
             + (f"；错误：{result.error}" if result.error else ""),
-            {"case": name, "status": status, "checks": result.checks},
+            {"case": name, "status": status, "checks": result.checks, "attempts": result.attempts},
         )
         diagnosis_dict: dict[str, Any] | None = None
         if status != "passed":
@@ -159,9 +200,8 @@ class AgentRunner:
                                logs=result.log_events)
 
     async def _diagnose(self, cls: Type[TestCase], result: Any, name: str) -> dict[str, Any]:
-        from ..cases import registry as case_registry
-        case_registry.reload_registry()
-        CASE_BY_NAME = case_registry.CASE_BY_NAME
+        self._authorize()
+        CASE_BY_NAME = self._case_map
         self.event("diagnosis_start", f"开始定位 {name}", result.error or "")
 
         # minimal context for the toolkit; no engine logger needed for probes

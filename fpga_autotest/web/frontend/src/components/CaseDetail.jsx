@@ -1,3 +1,4 @@
+import DiagnosticPatches from "./DiagnosticPatches";
 import React, { useState } from "react";
 import { Download, AlertTriangle, Lightbulb, Terminal, BookOpen } from "lucide-react";
 import { Badge, Btn, Panel } from "../ui";
@@ -186,6 +187,8 @@ export default function CaseDetail({ run, caseData }) {
           )}
         </div>
       )}
+      {(tab === "all" || tab === "diag") &&
+        <DiagnosticPatches run={run} name={caseData.case_name} />}
     </Panel>
   );
 }

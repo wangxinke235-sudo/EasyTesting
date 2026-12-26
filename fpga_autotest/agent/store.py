@@ -8,6 +8,7 @@ Tables:
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
 import uuid
@@ -22,6 +23,31 @@ def _now() -> str:
 
 def new_agent_run_id() -> str:
     return "agent__" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S") + "__" + uuid.uuid4().hex[:6]
+
+
+def process_stamp():
+    # Linux pid reuse is disambiguated by the boot ID and process start ticks.
+    try:
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        ticks = Path("/proc/self/stat").read_text().rsplit(")", 1)[1].split()[19]
+        return f"{boot}/{os.getpid()}/{ticks}"
+    except (OSError, IndexError):
+        return ""
+
+
+def alive(stamp):
+    if not stamp:
+        return False
+    try:
+        boot, pid, ticks = stamp.split("/")
+        if not pid.isdecimal() or boot != Path("/proc/sys/kernel/random/boot_id").read_text().strip():
+            return False
+        stat = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        return stat[0] != "Z" and stat[19] == ticks
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, IndexError):
+        return True
 
 
 def _dumps(value: Any) -> str:
@@ -56,6 +82,26 @@ class AgentStore:
     def _migrate(self) -> None:
         self._exec_script(
             """
+            CREATE TABLE IF NOT EXISTS active_owners (run_id TEXT PRIMARY KEY, stamp TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS repair_baselines (
+                id TEXT PRIMARY KEY, run_id TEXT NOT NULL UNIQUE, info TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS repair_attempts (
+                id TEXT PRIMARY KEY, run_id TEXT NOT NULL, baseline_id TEXT NOT NULL,
+                case_id TEXT NOT NULL, purpose TEXT NOT NULL, candidate TEXT NOT NULL,
+                archive TEXT NOT NULL, verdict TEXT NOT NULL, evidence TEXT NOT NULL, created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS repair_runs ON repair_attempts(run_id);
+            CREATE TABLE IF NOT EXISTS repair_patches (
+                id TEXT PRIMARY KEY, attempt_id TEXT NOT NULL, info TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS repair_jobs (
+                run_id TEXT PRIMARY KEY, owner TEXT UNIQUE NOT NULL, resource TEXT NOT NULL,
+                phase TEXT NOT NULL, resources TEXT NOT NULL, error TEXT, updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS access_audit (
+                ts TEXT, actor TEXT, project TEXT, source TEXT, task TEXT, action TEXT, result TEXT
+            );
             CREATE TABLE IF NOT EXISTS agent_runs (
                 run_id TEXT PRIMARY KEY,
                 started_at TEXT NOT NULL,
@@ -121,7 +167,22 @@ class AgentStore:
         self._conn.commit()
         self._ensure_default_conversation()
 
+    def save_baseline(self, info):
+        with self._lock, self._conn:
+            self._execute("INSERT INTO repair_baselines VALUES (?,?,?)",
+                          (info["id"], info["source_run_id"], _dumps(info)))
+
+    def audit(self, access, action, result):
+        with self._lock, self._conn:
+            self._execute("INSERT INTO access_audit VALUES (?,?,?,?,?,?,?)",
+                          (_now(), getattr(access, "actor", "-"), getattr(access, "project", "-"),
+                           getattr(access, "source", "-"), getattr(access, "task", "-"), action, result))
+
     # ---- runs -----------------------------------------------------------
+    def claim(self, run_id):
+        with self._lock, self._conn:
+            self._execute("INSERT OR REPLACE INTO active_owners VALUES (?,?)", (run_id, process_stamp()))
+
     def create_run(self, run_id: str, meta: dict[str, Any] | None = None) -> None:
         with self._lock, self._conn:
             self._execute(
@@ -136,6 +197,7 @@ class AgentStore:
                 "UPDATE agent_runs SET finished_at=?, status=?, verdict=?, final_analysis=? WHERE run_id=?",
                 (_now(), status, verdict, final_analysis, run_id),
             )
+            self._execute("DELETE FROM active_owners WHERE run_id=?", (run_id,))
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:
         row = self._execute("SELECT * FROM agent_runs WHERE run_id=?", (run_id,)).fetchone()
@@ -346,14 +408,20 @@ class AgentStore:
     # ---- settings -------------------------------------------------------
     def mark_interrupted_runs(self, reason: str = "服务重启，运行中断") -> int:
         """Runs that were still 'running' when the server stopped cannot resume."""
-        now = _now()
+        count = 0
         with self._lock, self._conn:
-            cur = self._execute(
-                "UPDATE agent_runs SET status='interrupted', finished_at=?, "
-                "final_analysis=COALESCE(final_analysis, ?) WHERE status='running'",
-                (now, reason),
-            )
-            return cur.rowcount
+            rows = self._execute(
+                "SELECT r.run_id, o.stamp FROM agent_runs r LEFT JOIN active_owners o USING(run_id) "
+                "WHERE r.status='running' AND r.run_id NOT IN (SELECT run_id FROM repair_jobs "
+                "WHERE phase NOT IN ('done','conflict','review','quarantined'))"
+            ).fetchall()
+            for row in rows:
+                if not alive(row["stamp"]):
+                    count += self._execute(
+                        "UPDATE agent_runs SET status='interrupted',finished_at=?,final_analysis=? "
+                        "WHERE run_id=? AND status='running'", (_now(), reason, row["run_id"])).rowcount
+                    self._execute("DELETE FROM active_owners WHERE run_id=?", (row["run_id"],))
+        return count
 
     def get_setting(self, key: str) -> Any | None:
         row = self._execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()

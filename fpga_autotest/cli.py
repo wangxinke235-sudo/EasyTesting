@@ -35,7 +35,6 @@ def _load_config(path: str | None) -> tuple[PlatformConfig, Path]:
         try:
             from .framework.project import load_project
             project = load_project()
-            case_registry.reload_registry(project.name)
             cfg_path = project.config_path or (Path(__file__).resolve().parents[1] / "configs" / "local.json")
         except FileNotFoundError:
             cfg_path = Path(__file__).resolve().parents[1] / "configs" / "local.json"
@@ -203,6 +202,8 @@ def main(argv: list[str] | None = None) -> int:
     p_web.set_defaults(func=_web)
 
     args = parser.parse_args(argv)
+    if args.command == "run" or getattr(args, "agent_command", None) == "run":
+        case_registry.reload_registry()
     return args.func(args)
 
 
@@ -311,6 +312,10 @@ async def _agent_run(args: argparse.Namespace) -> int:
         cases = [c for c in cases if args.tag in c.tags]
     out_dir = Path(args.out) if args.out else Path("var") / "agent"
     store = AgentStore(out_dir / "agent.db")
+    from .agent import archive, recovery
+    from .agent.access import Access
+    from .framework.project import active_project_name
+    recovery.recover(store, archive.publish)
     run_id = args.run_id or new_agent_run_id()
     knowledge_dir = args.knowledge
     if not knowledge_dir:
@@ -322,6 +327,12 @@ async def _agent_run(args: argparse.Namespace) -> int:
             knowledge_dir = None
     runner = make_agent_runner(cfg, store=store, run_id=run_id,
                                knowledge_dir=knowledge_dir)
+    try:
+        project_name = active_project_name()
+    except FileNotFoundError:
+        project_name = "local"
+    runner.access = Access("local-cli", project_name, "cli", frozenset({"read", "run"}), run_id,
+                           "sim" if args.sim or cfg.sim.get("autostart") else "hardware")
     sim = await prepare_sim(cfg, force_sim=args.sim)
     try:
         result = await runner.run(cases)

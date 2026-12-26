@@ -19,6 +19,8 @@ workspace/
 
 默认在本地**固件模拟器**上离线运行；同一套用例改配置即可指向真实串口。
 
+Web 未配置身份时只开放普通读取与规则对话。运行、人工写库和诊断补丁需要项目授权。修复开关默认关闭，参见 [权限与离线演练](docs/permissions.md)。
+
 ## 文档索引
 
 | 文档 | 内容 |
@@ -30,6 +32,7 @@ workspace/
 | [docs/firmware-and-hardware.md](docs/firmware-and-hardware.md) | 构建/烧写/复位工作流、真实硬件配置 |
 | [docs/evaluation.md](docs/evaluation.md) | 评测层（参考 fe2/evals）：Task/Criterion/Suite/Iteration/SQLite 持久化 |
 | [docs/knowledge-agent-web.md](docs/knowledge-agent-web.md) | 本地知识库（不进 git）、Agent 执行/失败定位、Web 工作台 |
+| [docs/permissions.md](docs/permissions.md) | Web 项目授权、对话限制、隔离复测、下载补丁和故障恢复 |
 | [docs/project-workspace.md](docs/project-workspace.md) | 未跟踪的项目工作区：用例、知识库、配置、表单、套件组织 |
 
 ## 目录结构

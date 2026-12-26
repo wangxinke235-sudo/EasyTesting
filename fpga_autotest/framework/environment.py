@@ -247,7 +247,12 @@ class EnvironmentStore:
             yaml.safe_dump(meta, allow_unicode=True, sort_keys=False), encoding="utf-8")
 
     def _file(self, env_id: str) -> Path:
-        return self.dir / f"{env_id}.json"
+        if not _ID_RE.fullmatch(env_id):
+            raise ValueError("invalid environment id")
+        path = self.dir / f"{env_id}.json"
+        if path.is_symlink() or self.dir.is_symlink() or (path.is_file() and path.stat().st_nlink != 1):
+            raise ValueError("invalid environment file")
+        return path
 
     def _load_one(self, env_id: str) -> Environment | None:
         p = self._file(env_id)

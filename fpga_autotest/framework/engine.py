@@ -21,7 +21,8 @@ from .config import PlatformConfig
 
 
 class TestEngine:
-    def __init__(self, config: PlatformConfig, run_root: Path) -> None:
+    def __init__(self, config: PlatformConfig, run_root: Path, *, targets=None) -> None:
+        self.targets = targets or {}
         self.config = config
         self.run_root = run_root
         self.run_id = datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
@@ -61,6 +62,7 @@ class TestEngine:
             run_dir=self.run_dir,
             logger=self.logger,
             checks=checks,
+            _targets=dict(self.targets),
             options=dict(self.config.case_options.get(name, {})),
         )
         case = case_cls(ctx)

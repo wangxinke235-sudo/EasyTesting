@@ -2,6 +2,8 @@
 
 参考 `fe2-remastered`（自主研究工作台：时间线、证据账本、SQLite 持久化、中文深色工作台 UI）设计。
 
+使用 Web 前请先阅读[项目授权与模拟器复测](permissions.md)。对话最多可查资料和运行授权的隔离模拟测试。人工写库、管理配置和查看补丁分别授权。
+
 ## 1. 本地知识库（不进 git）
 
 不同项目有不同的芯片架构、地址映射表、寄存器定义、测试点与模块文档。这些内容放在未跟踪的
@@ -54,20 +56,20 @@ uv run autotest agent show [RUN_ID]
      默认 **单次推理**（`llm.tool_loop=false`）：把失败检查点、命令步骤、规则假设、探针与知识库命中
      作为证据一次性交给模型，输出结构化 JSON（root_cause / summary / hypotheses / analysis），
      耗时一次请求、稳定可靠；设置 `llm.tool_loop=true` 可启用**工具循环**（最多 4 步 + 墙钟预算 75s），
-     Agent 可调用只读工具 `run_command`（仅只读前缀）、`search_knowledge`、`resolve_address`、
+     Agent 可调用只读工具 `probe`（预定义动作与类型校验）、`search_knowledge`、`resolve_address`、
      `read_knowledge_doc`、`read_case_source`。
      LLM 不可用/超时/调用失败时自动回退到规则诊断，不中断执行。
 3. 运行结束生成最终分析：通过数、每个失败用例的根因与建议。
 
 AI 接入点（`agent/llm.py` 为统一 OpenAI 兼容客户端）：
 
-- **失败诊断**（`agent/diagnose.py`）：LLM 工具循环，工具为只读探针 `run_command`、`search_knowledge`、`resolve_address`、`read_knowledge_doc`、`read_case_source`；
+- **失败诊断**（`agent/diagnose.py`）：LLM 工具循环，工具为只读探针 `probe`、`search_knowledge`、`resolve_address`、`read_knowledge_doc`、`read_case_source`；
 - **Web 对话**（`agent/chat_agent.py`）：LLM 工具循环，工具可真正启动运行/查询状态/诊断/查知识库；
 - 两处都支持无 LLM 回退（规则 + 探针 / 规则指令）。
 
 配置 `base_url / model / api_key` 有两种方式：
 
-1. **Web 对话框（推荐，即时生效）**：打开 `uv run autotest web`，右侧“对话指令”栏顶部点击 **“AI 设置”** 按钮，
+1. **Web 对话框（需 manage 权限，即时生效）**：打开 `uv run autotest web`，右侧“对话指令”栏顶部点击 **“AI 设置”** 按钮，
    填写 Base URL（如 `http://127.0.0.1:8000/v1`）、Model、API Key、Temperature、Timeout 并保存。
    配置写入 `var/web/agent.db`（或 `--data-dir` 下的 `agent.db`）的 `settings` 表，覆盖项目 `config.json` 的 `llm`；
    保存后“AI 未配置”徽标变为“AI 已启用”，对话与失败诊断均使用该模型，无需重启。
