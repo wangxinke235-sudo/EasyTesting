@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import json
 from pathlib import Path
 from typing import Any, Type
 
@@ -11,6 +12,9 @@ from ..framework.checks import CheckRecorder
 from ..framework.config import PlatformConfig
 from ..framework.engine import TestEngine
 from ..framework.knowledge import KnowledgeBase
+from ..framework.workspace_guard import (
+    GuardResult, acquire_guard_lock, build_workspace_guard,
+)
 from .diagnose import Diagnosis, diagnose_case
 from .llm import LlmClient, LlmConfig
 from .permissions import OPERATOR_PROFILE, PermissionProfile
@@ -52,6 +56,7 @@ class AgentRunner:
         self._cancelled = False
         self.case_results: list[dict[str, Any]] = []
         self.diagnoses: dict[str, Diagnosis] = {}
+        self.patches: list[dict[str, Any]] = []
 
     def cancel(self) -> None:
         self._cancelled = True
@@ -74,52 +79,130 @@ class AgentRunner:
             except Exception:  # noqa: BLE001
                 pass
 
-    async def run(self, case_classes: list[Type[TestCase]]) -> dict[str, Any]:
-        llm_meta = None
-        if self.llm is not None and self.llm.cfg.usable:
-            # audit which model was used; never record credentials
-            llm_meta = {"model": self.llm.cfg.model, "tool_loop": self.llm.cfg.tool_loop}
-        meta: dict[str, Any] = {
-            "cases": [c.name for c in case_classes],
-            "dut_id": self.config.dut_id,
-            "knowledge": self.kb.summary() if self.kb else None,
-            "llm": llm_meta,
-            "faults": self.config.sim.get("faults") or None,
-            "environment": self.environment,
-            "permissions": self.permissions.to_dict(),
-        }
-        if self.project:
-            meta["project"] = self.project
-        self.store.create_run(self.run_id, meta=meta)
-        self.event("run_start", f"开始执行 {len(case_classes)} 个用例",
-                   f"run_id={self.run_id}")
-
-        for seq, cls in enumerate(case_classes):
-            if self._cancelled:
-                self.event("run_cancel", "运行已取消", "")
-                break
-            await self._run_one(cls, seq)
-
-        passed = sum(1 for c in self.case_results if c["status"] == "passed")
-        failed = [c for c in self.case_results if c["status"] != "passed"]
-        verdict = "pass" if not failed and len(self.case_results) == len(case_classes) else (
-            "partial" if passed else "fail"
+    def _emit_guard_events(self, result: GuardResult) -> None:
+        self.patches = [p.to_dict() for p in result.patches]
+        for patch in result.patches:
+            desc = ", ".join(f"{f['action']} {f['display']}" for f in patch.files[:5])
+            if len(patch.files) > 5:
+                desc += f" 等 {len(patch.files)} 个文件"
+            self.event(
+                "patch_captured",
+                f"捕获修改补丁：{patch.case_name}",
+                desc,
+                {
+                    "patch_id": patch.patch_id,
+                    "case_name": patch.case_name,
+                    "kind": patch.kind,
+                    "files": patch.files,
+                    "restored": patch.restored,
+                    "restore_error": patch.restore_error,
+                    "truncated": patch.truncated,
+                },
+            )
+        for violation in result.vcs_violations:
+            self.event("vcs_violation", "检测到禁止的 VCS 状态变化",
+                       json.dumps(violation, ensure_ascii=False), violation)
+        if result.errors or not result.restored:
+            self.event("restore_error", "现场恢复存在异常",
+                       "\n".join(result.errors)[:1500],
+                       {"errors": result.errors, "restored_files": result.restored_files})
+        self.event(
+            "restore_done",
+            "现场已恢复" if result.restored else "现场恢复未完全成功",
+            f"已恢复 {result.restored_files} 个修改文件；补丁 {len(result.patches)} 个",
+            {"restored": result.restored, "restored_files": result.restored_files,
+             "patches": len(result.patches), "errors": result.errors,
+             "vcs_violations": len(result.vcs_violations)},
         )
-        final_analysis = self._build_final_analysis(passed, len(self.case_results), failed)
-        status = "completed" if not self._cancelled else "cancelled"
-        self.store.finish_run(self.run_id, status, verdict, final_analysis)
-        self.event("run_finish", f"执行结束：{passed}/{len(self.case_results)} 通过",
-                   final_analysis[:1500], {"verdict": verdict})
-        return {
-            "run_id": self.run_id,
-            "status": status,
-            "verdict": verdict,
-            "passed": passed,
-            "total": len(self.case_results),
-            "cases": self.case_results,
-            "diagnoses": {k: v.to_dict() for k, v in self.diagnoses.items()},
-            "final_analysis": final_analysis,
-        }
+
+    async def run(self, case_classes: list[Type[TestCase]]) -> dict[str, Any]:
+        guard = build_workspace_guard(
+            self.config, project=self.project,
+            snapshot_dir=self.run_root / "snapshot",
+        )
+        lock = acquire_guard_lock(guard.lock_key) if guard.active else None
+        guard_started = False
+        try:
+            llm_meta = None
+            if self.llm is not None and self.llm.cfg.usable:
+                # audit which model was used; never record credentials
+                llm_meta = {"model": self.llm.cfg.model, "tool_loop": self.llm.cfg.tool_loop}
+            meta: dict[str, Any] = {
+                "cases": [c.name for c in case_classes],
+                "dut_id": self.config.dut_id,
+                "knowledge": self.kb.summary() if self.kb else None,
+                "llm": llm_meta,
+                "faults": self.config.sim.get("faults") or None,
+                "environment": self.environment,
+                "permissions": self.permissions.to_dict(),
+            }
+            if self.project:
+                meta["project"] = self.project
+            self.store.create_run(self.run_id, meta=meta)
+            self.event("run_start", f"开始执行 {len(case_classes)} 个用例",
+                       f"run_id={self.run_id}")
+            if guard.active:
+                guard.begin()
+                guard_started = True
+                roots = guard.roots_summary()
+                self.event("guard_snapshot", "已建立现场快照",
+                           f"保护 {len(roots)} 个根路径: "
+                           + ", ".join(f"{r['kind']}={r['root']}" for r in roots),
+                           {"roots": roots})
+                for rec in guard.stale_recoveries:
+                    self.event("stale_recovery",
+                               "恢复上次异常中断的运行现场",
+                               "成功" if rec.get("ok") else "存在错误", rec)
+
+            for seq, cls in enumerate(case_classes):
+                if self._cancelled:
+                    self.event("run_cancel", "运行已取消", "")
+                    break
+                await self._run_one(cls, seq)
+                if guard_started:
+                    guard.checkpoint(cls.name)
+
+            passed = sum(1 for c in self.case_results if c["status"] == "passed")
+            failed = [c for c in self.case_results if c["status"] != "passed"]
+            verdict = "pass" if not failed and len(self.case_results) == len(case_classes) else (
+                "partial" if passed else "fail"
+            )
+            final_analysis = self._build_final_analysis(passed, len(self.case_results), failed)
+            status = "completed" if not self._cancelled else "cancelled"
+            if guard_started:
+                guard_started = False
+                self._emit_guard_events(guard.finalize())
+            self.store.finish_run(self.run_id, status, verdict, final_analysis)
+            self.event("run_finish", f"执行结束：{passed}/{len(self.case_results)} 通过",
+                       final_analysis[:1500], {"verdict": verdict})
+            return {
+                "run_id": self.run_id,
+                "status": status,
+                "verdict": verdict,
+                "passed": passed,
+                "total": len(self.case_results),
+                "cases": self.case_results,
+                "diagnoses": {k: v.to_dict() for k, v in self.diagnoses.items()},
+                "final_analysis": final_analysis,
+                "patches": self.patches,
+            }
+        except BaseException:
+            if guard_started:
+                guard_started = False
+                try:
+                    self._emit_guard_events(guard.finalize())
+                except Exception:  # noqa: BLE001 - preserve original failure
+                    pass
+            raise
+        finally:
+            if guard_started:
+                guard_started = False
+                try:
+                    self._emit_guard_events(guard.finalize())
+                except Exception:  # noqa: BLE001
+                    pass
+            if lock is not None:
+                lock.release()
 
     async def _run_one(self, cls: Type[TestCase], seq: int) -> None:
         name = cls.name
