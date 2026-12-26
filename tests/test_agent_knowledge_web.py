@@ -349,7 +349,7 @@ def test_web_api_cases_knowledge_and_run(web_server) -> None:
         time.sleep(0.3)
     assert run and run["finished_at"], "agent run did not finish in time"
     assert run["verdict"] == "pass"
-    assert run["meta"]["permissions"]["name"] == "operator"
+    assert run["meta"]["permission_profile"]["id"] == "operator"
     data = s.get(f"{base}/api/agent/runs/{run_id}", timeout=5).json()
     # local workspace project may define different cases; verify structure
     assert data["cases"]
@@ -431,7 +431,7 @@ def test_knowledge_file_crud_and_chat(web_server) -> None:
             break
         time.sleep(0.2)
     assert data["run"]["verdict"] == "pass"
-    assert data["run"]["meta"]["permissions"]["name"] == "chat"
+    assert data["run"]["meta"]["permission_profile"]["id"] == "chat"
     hist = s.get(f"{base}/api/chat", timeout=5).json()["messages"]
     assert any(m["role"] == "user" for m in hist) and any(m["role"] == "assistant" for m in hist)
     topics = {m["topic"] for m in hist if m.get("topic")}
@@ -518,8 +518,8 @@ def test_ai_chat_tool_loop_and_llm_settings(web_server) -> None:
                 break
             time.sleep(0.2)
         assert run and run["verdict"] == "pass"
-        assert run["meta"]["permissions"]["name"] == "chat"
-        assert "knowledge_write" not in run["meta"]["permissions"]["capabilities"]
+        assert run["meta"]["permission_profile"]["id"] == "chat"
+        assert "knowledge_write" not in run["meta"]["permission_profile"]["permissions"]
     finally:
         llm_srv.shutdown()
         llm_srv.server_close()
@@ -1143,18 +1143,18 @@ async def test_engine_applies_project_run_policy(tmp_path: Path) -> None:
 
 def test_permission_profiles_default_deny_knowledge_and_code_edits() -> None:
     from swarmtest.agent.permissions import (
-        Capability, CHAT_PROFILE, KNOWLEDGE_EDITOR_PROFILE, OPERATOR_PROFILE, PermissionDenied,
+        Permission, CHAT_PROFILE, KNOWLEDGE_EDITOR_PROFILE, OPERATOR_PROFILE, PermissionDenied,
     )
     for profile in (CHAT_PROFILE, OPERATOR_PROFILE):
-        assert profile.allows(Capability.KNOWLEDGE_READ)
-        assert not profile.allows(Capability.KNOWLEDGE_WRITE)
-        assert not profile.allows(Capability.CASE_EDIT)
-        assert not profile.allows(Capability.FIRMWARE_EDIT)
-        assert not profile.allows(Capability.VCS_COMMIT)
+        assert profile.allows(Permission.KNOWLEDGE_READ)
+        assert not profile.allows(Permission.KNOWLEDGE_WRITE)
+        assert not profile.allows(Permission.CASE_SCRIPT_EDIT)
+        assert not profile.allows(Permission.FIRMWARE_SOURCE_EDIT)
+        assert not profile.allows(Permission.VCS_COMMIT)
         with pytest.raises(PermissionDenied):
-            profile.require(Capability.KNOWLEDGE_WRITE, "test")
-    assert KNOWLEDGE_EDITOR_PROFILE.allows(Capability.KNOWLEDGE_WRITE)
-    assert not KNOWLEDGE_EDITOR_PROFILE.allows(Capability.RUN_CASES)
+            profile.require(Permission.KNOWLEDGE_WRITE, "test")
+    assert KNOWLEDGE_EDITOR_PROFILE.allows(Permission.KNOWLEDGE_WRITE)
+    assert not KNOWLEDGE_EDITOR_PROFILE.allows(Permission.CASES_RUN)
 
 
 def test_knowledge_mutations_require_editor_profile(web_server) -> None:
@@ -1191,20 +1191,24 @@ def test_knowledge_mutations_require_editor_profile(web_server) -> None:
 def test_chat_toolbox_denies_knowledge_writes_and_lacks_capabilities(web_server) -> None:
     base, service = web_server
     from swarmtest.agent.chat_agent import ChatServiceView, ChatToolbox
-    from swarmtest.agent.permissions import Capability, PermissionProfile
+    from swarmtest.agent.permissions import Permission, PermissionProfile, ProfileId
     box = ChatToolbox(ChatServiceView(service))
     before = service.knowledge_read("project.yaml")
     for tool in ("knowledge_write", "write_knowledge_file", "knowledge_delete", "edit_file"):
         res = json.loads(box.call(tool, {"path": "docs/hack.md", "content": "x"}))
-        assert res["denied"] is True and tool in res["error"]
+        assert res["permission_denied"] is True and tool in res["error"]
+        assert res["required_permission"] is None
+        assert res["profile_id"] == "chat"
     assert service.knowledge_read("docs/hack.md") is None
     assert service.knowledge_read("project.yaml") == before
 
-    readonly = PermissionProfile.of("readonly", Capability.KNOWLEDGE_READ)
+    readonly = PermissionProfile.of(ProfileId.DIAGNOSE, Permission.KNOWLEDGE_READ)
     rbox = ChatToolbox(ChatServiceView(service, profile=readonly))
     runs_before = len(service.store.list_runs())
     res = json.loads(rbox.call("run_cases", {"cases": ["LOCAL_STATUS"]}))
-    assert res["denied"] is True and "run_cases" in res["error"]
+    assert res["permission_denied"] is True and "run_cases" in res["error"]
+    assert res["required_permission"] == "cases_run"
+    assert res["profile_id"] == "diagnose"
     assert len(service.store.list_runs()) == runs_before
     assert isinstance(json.loads(rbox.call("search_knowledge", {"query": "PPU"})), list)
 
@@ -1273,7 +1277,7 @@ def test_ai_chat_cannot_write_knowledge_even_if_model_requests_it(web_server) ->
                      json={"message": "把知识库 project.yaml 改成 hacked"}, timeout=30).json()
         assert res.get("ai_used") is True
         denied = [tc for tc in res.get("tool_calls", []) if tc["tool"] == "knowledge_write"]
-        assert denied and denied[0].get("denied") is True
+        assert denied and denied[0].get("permission_denied") is True
         assert "没有权限" in res["reply"]["content"]
         assert service.knowledge_read("docs/hack.md") is None
         assert service.knowledge_read("project.yaml") == before
@@ -1287,7 +1291,7 @@ def test_start_run_requires_run_capability(web_server) -> None:
     base, service = web_server
     from swarmtest.agent.permissions import DIAGNOSE_PROFILE, PermissionDenied
     with pytest.raises(PermissionDenied):
-        service.start_run(["LOCAL_STATUS"], sim=True, permissions=DIAGNOSE_PROFILE)
+        service.start_run(["LOCAL_STATUS"], sim=True, profile=DIAGNOSE_PROFILE)
     assert service.store.list_runs() == []
 
 

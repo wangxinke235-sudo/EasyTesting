@@ -33,7 +33,7 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 from ..agent.permissions import (
-    CHAT_PROFILE, Capability, KNOWLEDGE_EDITOR_PROFILE, OPERATOR_PROFILE,
+    CHAT_PROFILE, KNOWLEDGE_EDITOR_PROFILE, OPERATOR_PROFILE, Permission,
     PermissionProfile, resolve_run_profile,
 )
 from ..agent.runner import AgentRunner, make_agent_runner
@@ -655,7 +655,7 @@ class AgentService:
 
     def knowledge_mkdir(self, rel: str, scope: str | None = None, *,
                         actor: PermissionProfile) -> Path:
-        actor.require(Capability.KNOWLEDGE_WRITE, "knowledge_mkdir")
+        actor.require(Permission.KNOWLEDGE_WRITE, "knowledge_mkdir")
         root = self.knowledge_root(scope).resolve()
         root.mkdir(parents=True, exist_ok=True)
         rel = rel.strip().strip("/")
@@ -671,7 +671,7 @@ class AgentService:
 
     def knowledge_rmdir(self, rel: str, scope: str | None = None, *,
                         actor: PermissionProfile) -> bool:
-        actor.require(Capability.KNOWLEDGE_WRITE, "knowledge_rmdir")
+        actor.require(Permission.KNOWLEDGE_WRITE, "knowledge_rmdir")
         root = self.knowledge_root(scope).resolve()
         rel = rel.strip().strip("/")
         if not rel:
@@ -708,7 +708,7 @@ class AgentService:
 
     def knowledge_write(self, rel: str, content: str, scope: str | None = None, *,
                         actor: PermissionProfile) -> Path:
-        actor.require(Capability.KNOWLEDGE_WRITE, "knowledge_write")
+        actor.require(Permission.KNOWLEDGE_WRITE, "knowledge_write")
         root = self.knowledge_root(scope).resolve()
         root.mkdir(parents=True, exist_ok=True)
         target = (root / rel).resolve()
@@ -722,7 +722,7 @@ class AgentService:
 
     def knowledge_upload(self, rel: str, data: bytes, scope: str | None = None, *,
                          actor: PermissionProfile) -> Path:
-        actor.require(Capability.KNOWLEDGE_WRITE, "knowledge_upload")
+        actor.require(Permission.KNOWLEDGE_WRITE, "knowledge_upload")
         root = self.knowledge_root(scope).resolve()
         root.mkdir(parents=True, exist_ok=True)
         target = (root / rel).resolve()
@@ -736,7 +736,7 @@ class AgentService:
 
     def knowledge_delete(self, rel: str, scope: str | None = None, *,
                          actor: PermissionProfile) -> bool:
-        actor.require(Capability.KNOWLEDGE_WRITE, "knowledge_delete")
+        actor.require(Permission.KNOWLEDGE_WRITE, "knowledge_delete")
         p = self.knowledge_path(rel, scope)
         if p is None:
             return False
@@ -748,9 +748,9 @@ class AgentService:
                   faults: list[dict[str, Any]] | None = None,
                   environment_id: str | None = None,
                   prefix: str | None = None,
-                  permissions: PermissionProfile | None = None) -> dict[str, Any]:
-        requested_profile = permissions or OPERATOR_PROFILE
-        requested_profile.require(Capability.RUN_CASES, "start_run")
+                  profile: PermissionProfile | None = None) -> dict[str, Any]:
+        requested_profile = profile or OPERATOR_PROFILE
+        requested_profile.require(Permission.CASES_RUN, "start_run")
         if self._registry is not None:
             all_cases, by_name = self._registry.cases, self._registry.by_name
         else:
@@ -788,7 +788,7 @@ class AgentService:
         if faults:
             cfg.sim = dict(cfg.sim or {})
             cfg.sim["faults"] = faults
-        profile = resolve_run_profile(
+        resolved_profile = resolve_run_profile(
             requested_profile,
             allow_diagnose_edits=bool((cfg.run_policy or {}).get("allow_diagnose_edits", False)),
         )
@@ -796,7 +796,7 @@ class AgentService:
                                    knowledge_dir=self.knowledge_dir,
                                    project=project_name or None,
                                    environment=env_used.to_dict(redact=True) if env_used else None,
-                                   permissions=profile,
+                                   profile=resolved_profile,
                                    patch_dir=self.data_dir / "runs" / run_id / "patches")
         with self._lock:
             self._runners[run_id] = runner
@@ -1042,7 +1042,7 @@ class AgentService:
                     reply = f"将运行标签 {intent.tag} 的 {len(names)} 个用例…"
             if "error" not in extra:
                 started = self.start_run(names or None, sim=True, client_id=client_id,
-                                         permissions=CHAT_PROFILE)
+                                         profile=CHAT_PROFILE)
                 extra["run_id"] = started["run_id"]
                 extra["cases"] = started["cases"]
                 if not reply:
@@ -1069,14 +1069,14 @@ class AgentService:
                     reply = "最近运行没有失败用例；请指定要定位的用例，例如：定位 CASE_ID"
             if names and "run_id" not in extra and "没有" not in reply:
                 started = self.start_run(names, sim=True, client_id=client_id,
-                                         permissions=CHAT_PROFILE)
+                                         profile=CHAT_PROFILE)
                 extra["run_id"] = started["run_id"]
                 extra["cases"] = started["cases"]
                 if "重新运行" not in reply:
                     reply = f"将运行并定位：{', '.join(names)}\n已启动运行 {started['run_id']}"
             elif names:
                 started = self.start_run(names, sim=True, client_id=client_id,
-                                         permissions=CHAT_PROFILE)
+                                         profile=CHAT_PROFILE)
                 extra["run_id"] = started["run_id"]
                 extra["cases"] = started["cases"]
                 reply = f"{reply}\n已启动运行 {started['run_id']}"

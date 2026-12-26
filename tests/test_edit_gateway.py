@@ -17,8 +17,8 @@ sys.path.insert(0, str(ROOT))
 
 from swarmtest.agent.edit_gateway import EditGateway, EditGatewayError  # noqa: E402
 from swarmtest.agent.permissions import (  # noqa: E402
-    Capability, CHAT_PROFILE, DIAGNOSE_PROFILE, KNOWLEDGE_EDITOR_PROFILE,
-    OPERATOR_PROFILE, REMEDIATION_PROFILE, PermissionDenied, resolve_run_profile,
+    Permission, CHAT_PROFILE, DIAGNOSE_PROFILE, KNOWLEDGE_EDITOR_PROFILE,
+    OPERATOR_EDIT_PROFILE, OPERATOR_PROFILE, PermissionDenied, resolve_run_profile,
 )
 from swarmtest.agent.tools import available_tool_schemas  # noqa: E402
 from swarmtest.framework.case import TestCase  # noqa: E402
@@ -46,19 +46,23 @@ def _tool_names(schemas: list[dict]) -> set[str]:
 
 
 def test_remediation_profile_and_chat_cannot_escalate() -> None:
-    assert REMEDIATION_PROFILE.allows(Capability.CASE_EDIT)
-    assert REMEDIATION_PROFILE.allows(Capability.FIRMWARE_EDIT)
-    assert REMEDIATION_PROFILE.allows(Capability.RUN_CASES)
-    assert not REMEDIATION_PROFILE.allows(Capability.KNOWLEDGE_WRITE)
-    assert not REMEDIATION_PROFILE.allows(Capability.VCS_COMMIT)
+    assert OPERATOR_EDIT_PROFILE.allows(Permission.CASE_SCRIPT_EDIT)
+    assert OPERATOR_EDIT_PROFILE.allows(Permission.FIRMWARE_SOURCE_EDIT)
+    assert OPERATOR_EDIT_PROFILE.allows(Permission.CASES_RUN)
+    assert not OPERATOR_EDIT_PROFILE.allows(Permission.KNOWLEDGE_WRITE)
+    assert not OPERATOR_EDIT_PROFILE.allows(Permission.VCS_COMMIT)
+    serialized = OPERATOR_EDIT_PROFILE.to_dict()
+    assert serialized["id"] == "operator_edit"
+    assert "case_script_edit" in serialized["permissions"]
+    assert "firmware_source_edit" in serialized["permissions"]
 
     # Existing profiles stay default-deny for code edits.
-    assert not CHAT_PROFILE.allows(Capability.CASE_EDIT)
-    assert not OPERATOR_PROFILE.allows(Capability.CASE_EDIT)
-    assert not KNOWLEDGE_EDITOR_PROFILE.allows(Capability.CASE_EDIT)
+    assert not CHAT_PROFILE.allows(Permission.CASE_SCRIPT_EDIT)
+    assert not OPERATOR_PROFILE.allows(Permission.CASE_SCRIPT_EDIT)
+    assert not KNOWLEDGE_EDITOR_PROFILE.allows(Permission.CASE_SCRIPT_EDIT)
 
     assert resolve_run_profile(None, allow_diagnose_edits=False) is OPERATOR_PROFILE
-    assert resolve_run_profile(None, allow_diagnose_edits=True) is REMEDIATION_PROFILE
+    assert resolve_run_profile(None, allow_diagnose_edits=True) is OPERATOR_EDIT_PROFILE
     # Chat-triggered runs never gain edit capabilities from the project switch.
     assert resolve_run_profile(CHAT_PROFILE, allow_diagnose_edits=True) is CHAT_PROFILE
     assert resolve_run_profile(CHAT_PROFILE, allow_diagnose_edits=False) is CHAT_PROFILE
@@ -88,7 +92,7 @@ def test_edit_gateway_enforces_scopes_paths_and_permissions(tmp_path: Path) -> N
     (fw / ".git" / "config").write_text("[core]\n", encoding="utf-8")
 
     gw = EditGateway(
-        profile=REMEDIATION_PROFILE, project_root=proj, firmware_root=fw,
+        profile=OPERATOR_EDIT_PROFILE, project_root=proj, firmware_root=fw,
         firmware_excluded=("build", "out", "artifacts"),
     )
     assert gw.available_scopes() == ["case", "firmware"]
@@ -296,10 +300,11 @@ def test_web_run_edit_patch_restore_without_commit(
             time.sleep(0.2)
         assert run and run["finished_at"]
         assert run["verdict"] == "fail"
-        assert run["meta"]["permissions"]["name"] == "operator_remediation"
-        assert "case_edit" in run["meta"]["permissions"]["capabilities"]
-        assert "firmware_edit" in run["meta"]["permissions"]["capabilities"]
-        assert "knowledge_write" not in run["meta"]["permissions"]["capabilities"]
+        profile_meta = run["meta"]["permission_profile"]
+        assert profile_meta["id"] == "operator_edit"
+        assert "case_script_edit" in profile_meta["permissions"]
+        assert "firmware_source_edit" in profile_meta["permissions"]
+        assert "knowledge_write" not in profile_meta["permissions"]
 
         # Edits were made during diagnosis, then fully restored at run end.
         assert case_file.read_text(encoding="utf-8") == "VALUE = 'baseline'\n"

@@ -337,7 +337,7 @@ async def llm_diagnosis(
                             "edit_case_script", "edit_firmware_file"):
                         emit("code_edit", f"定位时修改代码：{payload.get('display', name)}",
                              "已通过受控编辑网关修改；运行结束将自动还原并备份补丁")
-                    elif isinstance(payload, dict) and payload.get("denied"):
+                    elif isinstance(payload, dict) and payload.get("permission_denied"):
                         emit("code_edit_denied", f"代码修改被拒绝：{name}",
                              str(payload.get("error", ""))[:300])
             messages.append({

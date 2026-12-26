@@ -10,7 +10,7 @@ from ..framework.case import TestContext
 from ..framework.knowledge import KnowledgeBase
 from ..framework.target_machine import TargetMachine
 from .edit_gateway import EditGateway, EditGatewayError
-from .permissions import Capability, PermissionDenied
+from .permissions import Permission, PermissionDenied
 
 # Read-only probes are always safe to run during diagnosis; anything else is
 # only replayed when explicitly allowed.
@@ -89,7 +89,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
 ]
 
-CASE_EDIT_TOOL_SCHEMAS: list[dict[str, Any]] = [
+CASE_SCRIPT_EDIT_TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
@@ -123,7 +123,7 @@ CASE_EDIT_TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
 ]
 
-FIRMWARE_EDIT_TOOL_SCHEMAS: list[dict[str, Any]] = [
+FIRMWARE_SOURCE_EDIT_TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
@@ -168,9 +168,9 @@ def available_tool_schemas(gateway: EditGateway | None = None) -> list[dict[str,
     schemas = list(TOOL_SCHEMAS)
     if gateway is not None:
         if gateway.allows("case"):
-            schemas.extend(CASE_EDIT_TOOL_SCHEMAS)
+            schemas.extend(CASE_SCRIPT_EDIT_TOOL_SCHEMAS)
         if gateway.allows("firmware"):
-            schemas.extend(FIRMWARE_EDIT_TOOL_SCHEMAS)
+            schemas.extend(FIRMWARE_SOURCE_EDIT_TOOL_SCHEMAS)
     return schemas
 
 
@@ -244,30 +244,34 @@ class AgentToolkit:
         return source[:4000]
 
     @staticmethod
-    def _edit_error(tool: str, exc: Exception, *, denied: bool = False) -> str:
+    def _edit_error(tool: str, exc: Exception, *, permission_denied: bool = False) -> str:
         return json.dumps({
-            "ok": False, "denied": denied, "tool": tool, "error": str(exc),
+            "ok": False, "permission_denied": permission_denied, "tool": tool, "error": str(exc),
         }, ensure_ascii=False)
 
     def _require_gateway(self, scope: str, tool: str) -> tuple[EditGateway | None, str | None]:
         gw = self.edit_gateway
         if gw is None:
             return None, self._edit_error(
-                tool, EditGatewayError("code edits are not enabled for this run"), denied=True)
+                tool, EditGatewayError("code edits are not enabled for this run"),
+                permission_denied=True)
         if not gw.allows(scope):
-            capability = Capability.CASE_EDIT if scope == "case" else Capability.FIRMWARE_EDIT
+            permission = (Permission.CASE_SCRIPT_EDIT if scope == "case"
+                          else Permission.FIRMWARE_SOURCE_EDIT)
             return None, self._edit_error(
-                tool, PermissionDenied(capability, gw.profile.name, f"edit {scope}"), denied=True)
+                tool, PermissionDenied(permission, gw.profile.id, f"edit {scope}"),
+                permission_denied=True)
         return gw, None
 
     def _read_code_file(self, scope: str, tool: str, path: Any) -> str:
         gw, err = self._require_gateway(scope, tool)
         if err or gw is None:
-            return err or self._edit_error(tool, EditGatewayError("edit gateway unavailable"), denied=True)
+            return err or self._edit_error(
+                tool, EditGatewayError("edit gateway unavailable"), permission_denied=True)
         try:
             res = gw.read_file(scope, path)
         except PermissionDenied as exc:
-            return self._edit_error(tool, exc, denied=True)
+            return self._edit_error(tool, exc, permission_denied=True)
         except EditGatewayError as exc:
             return self._edit_error(tool, exc)
         content = res.get("content", "")
@@ -282,13 +286,14 @@ class AgentToolkit:
     def _apply_code_edit(self, scope: str, tool: str, args: dict[str, Any]) -> str:
         gw, err = self._require_gateway(scope, tool)
         if err or gw is None:
-            return err or self._edit_error(tool, EditGatewayError("edit gateway unavailable"), denied=True)
+            return err or self._edit_error(
+                tool, EditGatewayError("edit gateway unavailable"), permission_denied=True)
         try:
             record = gw.apply_edit(
                 scope, args.get("path"), args.get("old_text", ""), args.get("new_text", ""),
             )
         except PermissionDenied as exc:
-            return self._edit_error(tool, exc, denied=True)
+            return self._edit_error(tool, exc, permission_denied=True)
         except EditGatewayError as exc:
             return self._edit_error(tool, exc)
         self.edit_log.append(record)

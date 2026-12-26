@@ -1,8 +1,8 @@
-"""Explicit capability profiles for agents and web services.
+"""Explicit permission profiles for agents and web services.
 
 Default-deny: sensitive operations require a caller to hold the matching
-capability. The chat assistant never holds KNOWLEDGE_WRITE or code-edit/VCS
-capabilities; knowledge-base mutations are only reachable through the manual
+permission. The chat assistant never holds KNOWLEDGE_WRITE or code-edit/VCS
+permissions; knowledge-base mutations are only reachable through the manual
 knowledge editor profile used by the web knowledge routes.
 """
 from __future__ import annotations
@@ -12,26 +12,42 @@ from enum import Enum
 from typing import Any
 
 
-class Capability(str, Enum):
+class Permission(str, Enum):
     KNOWLEDGE_READ = "knowledge_read"
     KNOWLEDGE_WRITE = "knowledge_write"
     CASES_READ = "cases_read"
-    RUN_CASES = "run_cases"
-    GET_STATUS = "get_status"
-    DIAGNOSE = "diagnose"
-    CASE_EDIT = "case_edit"
-    FIRMWARE_EDIT = "firmware_edit"
+    CASES_RUN = "cases_run"
+    RUN_STATUS_READ = "run_status_read"
+    DIAGNOSE_RUN = "diagnose_run"
+    CASE_SCRIPT_EDIT = "case_script_edit"
+    FIRMWARE_SOURCE_EDIT = "firmware_source_edit"
     VCS_COMMIT = "vcs_commit"
 
 
-class PermissionDenied(PermissionError):
-    """Raised when a caller profile lacks a required capability."""
+class ProfileId(str, Enum):
+    CHAT = "chat"
+    OPERATOR = "operator"
+    DIAGNOSE = "diagnose"
+    KNOWLEDGE_EDITOR = "knowledge_editor"
+    OPERATOR_EDIT = "operator_edit"
 
-    def __init__(self, capability: Capability, profile: str, action: str = "") -> None:
-        self.capability = capability
-        self.profile = profile
+
+def _profile_id_value(profile_id: ProfileId | str) -> str:
+    return profile_id.value if isinstance(profile_id, ProfileId) else str(profile_id)
+
+
+class PermissionDenied(PermissionError):
+    """Raised when a caller profile lacks a required permission."""
+
+    def __init__(self, permission: Permission, profile_id: ProfileId | str,
+                 action: str = "") -> None:
+        self.permission = permission
+        self.profile_id = profile_id
         self.action = action
-        detail = f"permission denied: profile {profile!r} lacks capability {capability.value}"
+        detail = (
+            f"permission denied: profile {_profile_id_value(profile_id)!r} "
+            f"lacks permission {permission.value}"
+        )
         if action:
             detail += f" ({action})"
         super().__init__(detail)
@@ -39,75 +55,65 @@ class PermissionDenied(PermissionError):
 
 @dataclass(frozen=True)
 class PermissionProfile:
-    name: str
-    capabilities: frozenset[Capability] = field(default_factory=frozenset)
+    id: ProfileId
+    permissions: frozenset[Permission] = field(default_factory=frozenset)
 
     @classmethod
-    def of(cls, name: str, *capabilities: Capability) -> "PermissionProfile":
-        return cls(name=name, capabilities=frozenset(capabilities))
+    def of(cls, profile_id: ProfileId, *permissions: Permission) -> "PermissionProfile":
+        return cls(id=profile_id, permissions=frozenset(permissions))
 
-    def allows(self, capability: Capability) -> bool:
-        return capability in self.capabilities
+    def allows(self, permission: Permission) -> bool:
+        return permission in self.permissions
 
-    def require(self, capability: Capability, action: str = "") -> None:
-        if not self.allows(capability):
-            raise PermissionDenied(capability, self.name, action)
+    def require(self, permission: Permission, action: str = "") -> None:
+        if not self.allows(permission):
+            raise PermissionDenied(permission, self.id, action)
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "name": self.name,
-            "capabilities": sorted(c.value for c in self.capabilities),
+            "id": self.id.value,
+            "permissions": sorted(p.value for p in self.permissions),
         }
 
 
-# Web chat assistant: can read the knowledge base, list/run cases, read status
-# and diagnose. Never knowledge writes, source edits or VCS operations.
-CHAT_PROFILE = PermissionProfile.of(
-    "chat",
-    Capability.KNOWLEDGE_READ,
-    Capability.CASES_READ,
-    Capability.RUN_CASES,
-    Capability.GET_STATUS,
-    Capability.DIAGNOSE,
+_BASE_RUN_PERMISSIONS = (
+    Permission.KNOWLEDGE_READ,
+    Permission.CASES_READ,
+    Permission.CASES_RUN,
+    Permission.RUN_STATUS_READ,
+    Permission.DIAGNOSE_RUN,
 )
 
+# Web chat assistant: can read the knowledge base, list/run cases, read status
+# and diagnose. Never knowledge writes, source edits or VCS operations.
+CHAT_PROFILE = PermissionProfile.of(ProfileId.CHAT, *_BASE_RUN_PERMISSIONS)
+
 # A run launched from an operator surface (Web run button / CLI).
-OPERATOR_PROFILE = PermissionProfile.of(
-    "operator",
-    Capability.KNOWLEDGE_READ,
-    Capability.CASES_READ,
-    Capability.RUN_CASES,
-    Capability.GET_STATUS,
-    Capability.DIAGNOSE,
-)
+OPERATOR_PROFILE = PermissionProfile.of(ProfileId.OPERATOR, *_BASE_RUN_PERMISSIONS)
 
 # Diagnosis-only helper.
 DIAGNOSE_PROFILE = PermissionProfile.of(
-    "diagnose",
-    Capability.KNOWLEDGE_READ,
-    Capability.CASES_READ,
-    Capability.DIAGNOSE,
+    ProfileId.DIAGNOSE,
+    Permission.KNOWLEDGE_READ,
+    Permission.CASES_READ,
+    Permission.DIAGNOSE_RUN,
 )
 
 # Manual knowledge editor (Web knowledge page routes).
 KNOWLEDGE_EDITOR_PROFILE = PermissionProfile.of(
-    "knowledge_editor",
-    Capability.KNOWLEDGE_READ,
-    Capability.KNOWLEDGE_WRITE,
+    ProfileId.KNOWLEDGE_EDITOR,
+    Permission.KNOWLEDGE_READ,
+    Permission.KNOWLEDGE_WRITE,
 )
 
-# Operator-launched runs may hold scoped code-edit capabilities while
+# Operator-launched runs may hold scoped code-edit permissions while
 # diagnosing failures, but only when the project explicitly enables
 # run_policy.allow_diagnose_edits. Never knowledge writes or VCS commits.
-REMEDIATION_PROFILE = PermissionProfile.of(
-    "operator_remediation",
-    Capability.KNOWLEDGE_READ,
-    Capability.CASES_READ,
-    Capability.RUN_CASES,
-    Capability.GET_STATUS,
-    Capability.DIAGNOSE,
-    Capability.CASE_EDIT,
-    Capability.FIRMWARE_EDIT,
+OPERATOR_EDIT_PROFILE = PermissionProfile.of(
+    ProfileId.OPERATOR_EDIT,
+    *_BASE_RUN_PERMISSIONS,
+    Permission.CASE_SCRIPT_EDIT,
+    Permission.FIRMWARE_SOURCE_EDIT,
 )
 
 
@@ -115,11 +121,11 @@ def resolve_run_profile(profile: PermissionProfile | None, *,
                         allow_diagnose_edits: bool) -> PermissionProfile:
     """Resolve the effective run profile without letting chat escalate.
 
-    Only an operator-started run can be promoted to the remediation profile
+    Only an operator-started run can be promoted to the operator-edit profile
     when the project policy enables code edits. Chat-triggered runs always
     keep CHAT_PROFILE regardless of the project switch.
     """
     base = profile or OPERATOR_PROFILE
-    if (base is OPERATOR_PROFILE or base.name == "operator") and allow_diagnose_edits:
-        return REMEDIATION_PROFILE
+    if base.id is ProfileId.OPERATOR and allow_diagnose_edits:
+        return OPERATOR_EDIT_PROFILE
     return base

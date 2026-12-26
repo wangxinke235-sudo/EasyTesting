@@ -77,7 +77,7 @@ AI 接入点（`agent/llm.py` 为统一 OpenAI 兼容客户端）：
 `swarmtest agent run --allow-edits`）且 AI 工具循环 `llm.tool_loop=true` 时，失败诊断 Agent 额外获得四个工具：
 `read_case_script`、`edit_case_script`、`read_firmware_file`、`edit_firmware_file`。
 
-- 仅手动运行（operator）在开关打开时提升为 `operator_remediation` 权限档案；对话触发的运行始终使用 `chat`
+- 仅手动运行（operator）在开关打开时提升为 `operator_edit` 权限档案；对话触发的运行始终使用 `chat`
   档案，即使项目开关打开也没有代码编辑工具；
 - 编辑经由受控网关（`agent/edit_gateway.py`）执行：仅允许项目 `cases/*.py` 与固件源码目录；禁止知识库、
   `cases/` 之外的项目文件、固件 `build/out/artifacts`、隐藏目录/符号链接、二进制或超大文件；仅支持
@@ -124,7 +124,8 @@ curl -s -X POST http://127.0.0.1:8080/api/settings/llm -H 'Content-Type: applica
 
 权限边界：对话指令只能读取知识库，不能修改知识库、修改用例脚本/固件代码或执行 git 提交；
 知识库写操作仅由“知识库预览”页面的人工编辑接口触发。对话与手动运行触发的运行都会记录权限
-profile 到 `agent_runs.meta.permissions`，被拒绝的对话工具调用会记入 `tool_calls` 并标记 `denied`。
+profile 到 `agent_runs.meta.permission_profile`（`{id, permissions}`），被拒绝的对话工具调用会记入
+`tool_calls` 并标记 `permission_denied`。
 
 ## 3. Web 工作台
 

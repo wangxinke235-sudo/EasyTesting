@@ -18,7 +18,7 @@ from ..framework.workspace_guard import (
 from .diagnose import Diagnosis, diagnose_case
 from .edit_gateway import build_edit_gateway
 from .llm import LlmClient, LlmConfig
-from .permissions import Capability, OPERATOR_PROFILE, PermissionProfile
+from .permissions import Permission, OPERATOR_PROFILE, PermissionProfile
 from .store import AgentStore, new_agent_run_id
 
 
@@ -52,10 +52,10 @@ class AgentRunner:
         emit: Any = None,
         environment: dict[str, Any] | None = None,
         project: str | None = None,
-        permissions: PermissionProfile = OPERATOR_PROFILE,
+        profile: PermissionProfile = OPERATOR_PROFILE,
     ) -> None:
         self.config = config
-        self.permissions = permissions
+        self.profile = profile
         self.environment = environment
         self.project = project
         self.store = store
@@ -210,7 +210,7 @@ class AgentRunner:
                 "llm": llm_meta,
                 "faults": self.config.sim.get("faults") or None,
                 "environment": self.environment,
-                "permissions": self.permissions.to_dict(),
+                "permission_profile": self.profile.to_dict(),
             }
             if self.project:
                 meta["project"] = self.project
@@ -343,10 +343,10 @@ class AgentRunner:
         edit_gateway = None
         allow_edits = bool((self.config.run_policy or {}).get("allow_diagnose_edits", False))
         if allow_edits and (
-                self.permissions.allows(Capability.CASE_EDIT)
-                or self.permissions.allows(Capability.FIRMWARE_EDIT)):
+                self.profile.allows(Permission.CASE_SCRIPT_EDIT)
+                or self.profile.allows(Permission.FIRMWARE_SOURCE_EDIT)):
             edit_gateway = build_edit_gateway(
-                self.config, profile=self.permissions, project=self.project)
+                self.config, profile=self.profile, project=self.project)
         tool_loop = bool(self.llm and self.llm.cfg.usable and self.llm.cfg.tool_loop)
         if edit_gateway is not None and edit_gateway.available_scopes() and not tool_loop:
             self.event("edit_skipped", "定位代码修改未启用",
@@ -394,7 +394,7 @@ def make_agent_runner(config: PlatformConfig, *, store: AgentStore,
                       emit: Any = None,
                       environment: dict[str, Any] | None = None,
                       project: str | None = None,
-                      permissions: PermissionProfile = OPERATOR_PROFILE,
+                      profile: PermissionProfile = OPERATOR_PROFILE,
                       patch_dir: Path | None = None) -> AgentRunner:
     kb = None
     if knowledge_dir:
@@ -413,6 +413,6 @@ def make_agent_runner(config: PlatformConfig, *, store: AgentStore,
         emit=emit,
         environment=environment,
         project=project,
-        permissions=permissions,
+        profile=profile,
         patch_dir=patch_dir,
     )

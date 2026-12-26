@@ -1,8 +1,8 @@
 """Controlled code-edit gateway for diagnosis-time remediation tools.
 
 Only project case scripts (under ``cases/``) and firmware source files can be
-edited, and only when the run's permission profile carries CASE_EDIT or
-FIRMWARE_EDIT. Edits use exact single-occurrence text replacement, never run
+edited, and only when the run's permission profile carries CASE_SCRIPT_EDIT or
+FIRMWARE_SOURCE_EDIT. Edits use exact single-occurrence text replacement, never run
 shell/git commands, and are always scoped inside the configured roots. The
 WorkspaceGuard snapshots the same roots before the run and restores them after
 the run, backing up the resulting diff as a patch.
@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from ..framework.config import PlatformConfig
-from .permissions import Capability, PermissionDenied, PermissionProfile
+from .permissions import Permission, PermissionDenied, PermissionProfile
 
 MAX_EDIT_FILE_BYTES = 1_000_000
 CASE_SUFFIX = ".py"
@@ -60,19 +60,20 @@ class EditGateway:
 
     def allows(self, scope: str) -> bool:
         if scope == "case":
-            return self.case_root is not None and self.profile.allows(Capability.CASE_EDIT)
+            return self.case_root is not None and self.profile.allows(Permission.CASE_SCRIPT_EDIT)
         if scope == "firmware":
-            return self.firmware_root is not None and self.profile.allows(Capability.FIRMWARE_EDIT)
+            return self.firmware_root is not None and self.profile.allows(
+                Permission.FIRMWARE_SOURCE_EDIT)
         return False
 
     def _require_scope(self, scope: str) -> Path:
-        capability = {
-            "case": Capability.CASE_EDIT,
-            "firmware": Capability.FIRMWARE_EDIT,
+        permission = {
+            "case": Permission.CASE_SCRIPT_EDIT,
+            "firmware": Permission.FIRMWARE_SOURCE_EDIT,
         }.get(scope)
-        if capability is None:
+        if permission is None:
             raise EditGatewayError(f"unknown edit scope: {scope!r}")
-        self.profile.require(capability, f"edit {scope}")
+        self.profile.require(permission, f"edit {scope}")
         root = self.case_root if scope == "case" else self.firmware_root
         if root is None:
             label = "project cases/ directory" if scope == "case" else "firmware repository"

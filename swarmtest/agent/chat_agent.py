@@ -19,7 +19,7 @@ from typing import Any, Callable
 
 from .llm import LlmClient, LlmError
 from .permissions import (
-    CHAT_PROFILE, Capability, PermissionDenied, PermissionProfile,
+    CHAT_PROFILE, Permission, PermissionDenied, PermissionProfile,
 )
 
 MAX_STEPS = 8
@@ -111,14 +111,14 @@ CHAT_TOOLS: list[dict[str, Any]] = [
     },
 ]
 
-TOOL_CAPABILITY: dict[str, Capability] = {
-    "list_cases": Capability.CASES_READ,
-    "run_cases": Capability.RUN_CASES,
-    "get_run_status": Capability.GET_STATUS,
-    "diagnose_cases": Capability.DIAGNOSE,
-    "search_knowledge": Capability.KNOWLEDGE_READ,
-    "list_knowledge_files": Capability.KNOWLEDGE_READ,
-    "read_knowledge_file": Capability.KNOWLEDGE_READ,
+TOOL_PERMISSION: dict[str, Permission] = {
+    "list_cases": Permission.CASES_READ,
+    "run_cases": Permission.CASES_RUN,
+    "get_run_status": Permission.RUN_STATUS_READ,
+    "diagnose_cases": Permission.DIAGNOSE_RUN,
+    "search_knowledge": Permission.KNOWLEDGE_READ,
+    "list_knowledge_files": Permission.KNOWLEDGE_READ,
+    "read_knowledge_file": Permission.KNOWLEDGE_READ,
 }
 
 SYSTEM_PROMPT = """你是自动化测试平台的智能助手，负责帮助用户执行测试、查看结果、定位失败和查询项目知识库。
@@ -161,35 +161,35 @@ class ChatServiceView:
         self.profile = profile
 
     def case_index(self) -> tuple[list[Any], dict[str, Any], dict[str, list[str]]]:
-        self.profile.require(Capability.CASES_READ, "list_cases")
+        self.profile.require(Permission.CASES_READ, "list_cases")
         return self._service._case_index()
 
     def start_run(self, case_names: list[str] | None) -> dict[str, Any]:
-        self.profile.require(Capability.RUN_CASES, "run_cases")
-        return self._service.start_run(case_names, sim=True, permissions=self.profile)
+        self.profile.require(Permission.CASES_RUN, "run_cases")
+        return self._service.start_run(case_names, sim=True, profile=self.profile)
 
     def list_runs(self) -> list[dict[str, Any]]:
-        self.profile.require(Capability.GET_STATUS, "list_runs")
+        self.profile.require(Permission.RUN_STATUS_READ, "list_runs")
         return self._service.store.list_runs()
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:
-        self.profile.require(Capability.GET_STATUS, "get_run_status")
+        self.profile.require(Permission.RUN_STATUS_READ, "get_run_status")
         return self._service.store.get_run(run_id)
 
     def get_cases(self, run_id: str) -> list[dict[str, Any]]:
-        self.profile.require(Capability.GET_STATUS, "get_cases")
+        self.profile.require(Permission.RUN_STATUS_READ, "get_cases")
         return self._service.store.get_cases(run_id)
 
     def knowledge_search(self, query: str) -> list[dict[str, Any]]:
-        self.profile.require(Capability.KNOWLEDGE_READ, "search_knowledge")
+        self.profile.require(Permission.KNOWLEDGE_READ, "search_knowledge")
         return self._service.knowledge_search(query)
 
     def knowledge_files(self) -> list[dict[str, Any]]:
-        self.profile.require(Capability.KNOWLEDGE_READ, "list_knowledge_files")
+        self.profile.require(Permission.KNOWLEDGE_READ, "list_knowledge_files")
         return self._service.knowledge_files()
 
     def knowledge_read(self, path: str) -> str | None:
-        self.profile.require(Capability.KNOWLEDGE_READ, "read_knowledge_file")
+        self.profile.require(Permission.KNOWLEDGE_READ, "read_knowledge_file")
         return self._service.knowledge_read(path)
 
 
@@ -285,23 +285,23 @@ class ChatToolbox:
             return json.dumps({"error": f"file {path!r} not found"}, ensure_ascii=False)
         return content[:6000]
 
-    @staticmethod
-    def _denied(name: str, capability: Capability | None, reason: str) -> str:
+    def _denied(self, name: str, permission: Permission | None, reason: str) -> str:
         return json.dumps({
             "error": reason,
-            "denied": True,
+            "permission_denied": True,
             "tool": name,
-            "capability": capability.value if capability else None,
+            "required_permission": permission.value if permission else None,
+            "profile_id": self.profile.id.value,
         }, ensure_ascii=False)
 
     def call(self, name: str, args: dict[str, Any]) -> str:
-        capability = TOOL_CAPABILITY.get(name)
-        if capability is None:
+        permission = TOOL_PERMISSION.get(name)
+        if permission is None:
             return self._denied(name, None, f"unknown tool {name!r}")
         try:
-            self.profile.require(capability, f"tool {name}")
+            self.profile.require(permission, f"tool {name}")
         except PermissionDenied as exc:
-            return self._denied(name, capability, str(exc))
+            return self._denied(name, permission, str(exc))
         try:
             if name == "list_cases":
                 return self.list_cases()
@@ -321,9 +321,9 @@ class ChatToolbox:
                 return self.list_knowledge_files()
             if name == "read_knowledge_file":
                 return self.read_knowledge_file(str(args.get("path", "")))
-            return self._denied(name, capability, f"unknown tool {name!r}")
+            return self._denied(name, permission, f"unknown tool {name!r}")
         except PermissionDenied as exc:
-            return self._denied(name, capability, str(exc))
+            return self._denied(name, permission, str(exc))
         except Exception as exc:  # noqa: BLE001
             return json.dumps({"error": f"{type(exc).__name__}: {exc}"}, ensure_ascii=False)
 
@@ -391,8 +391,8 @@ def run_chat_agent(
                 parsed_output = json.loads(output)
             except (json.JSONDecodeError, TypeError):
                 parsed_output = None
-            if isinstance(parsed_output, dict) and parsed_output.get("denied"):
-                entry["denied"] = True
+            if isinstance(parsed_output, dict) and parsed_output.get("permission_denied"):
+                entry["permission_denied"] = True
                 emit({"type": "tool_denied", "tool": name,
                       "error": str(parsed_output.get("error", ""))})
             called.append(entry)
