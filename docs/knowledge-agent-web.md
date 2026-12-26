@@ -53,7 +53,7 @@ uv run swarmtest agent show [RUN_ID]
    - **AI 诊断**（配置了 `llm` 时）：OpenAI-compatible `/chat/completions`。
      默认 **单次推理**（`llm.tool_loop=false`）：把失败检查点、命令步骤、规则假设、探针与知识库命中
      作为证据一次性交给模型，输出结构化 JSON（root_cause / summary / hypotheses / analysis），
-     耗时一次请求、稳定可靠；设置 `llm.tool_loop=true` 可启用**工具循环**（最多 4 步 + 墙钟预算 75s），
+     耗时一次请求、稳定可靠；设置 `llm.tool_loop=true` 可启用**工具循环**（最多 4 步，开启定位代码修改时最多 6 步 + 墙钟预算 75s），
      Agent 可调用只读工具 `run_command`（仅只读前缀）、`search_knowledge`、`resolve_address`、
      `read_knowledge_doc`、`read_case_source`。
      LLM 不可用/超时/调用失败时自动回退到规则诊断，不中断执行。
@@ -70,6 +70,21 @@ AI 接入点（`agent/llm.py` 为统一 OpenAI 兼容客户端）：
 - **失败诊断**（`agent/diagnose.py`）：LLM 工具循环，工具为只读探针 `run_command`、`search_knowledge`、`resolve_address`、`read_knowledge_doc`、`read_case_source`；
 - **Web 对话**（`agent/chat_agent.py`）：LLM 工具循环，工具可真正启动运行/查询状态/诊断/查知识库；
 - 两处都支持无 LLM 回退（规则 + 探针 / 规则指令）。
+
+### 定位时的受控代码修改（默认关闭）
+
+项目级 `run_policy.allow_diagnose_edits=true`（Web“项目设置”勾选“允许定位时修改用例/固件代码”，或命令行
+`swarmtest agent run --allow-edits`）且 AI 工具循环 `llm.tool_loop=true` 时，失败诊断 Agent 额外获得四个工具：
+`read_case_script`、`edit_case_script`、`read_firmware_file`、`edit_firmware_file`。
+
+- 仅手动运行（operator）在开关打开时提升为 `operator_remediation` 权限档案；对话触发的运行始终使用 `chat`
+  档案，即使项目开关打开也没有代码编辑工具；
+- 编辑经由受控网关（`agent/edit_gateway.py`）执行：仅允许项目 `cases/*.py` 与固件源码目录；禁止知识库、
+  `cases/` 之外的项目文件、固件 `build/out/artifacts`、隐藏目录/符号链接、二进制或超大文件；仅支持
+  精确单次文本替换；不提供任何 git/shell 命令；
+- 修改仅用于验证定位思路：本次运行结束后由现场保护自动还原，改动生成 `.patch` 备份并展示在 Web 页面，
+  不会自动提交到 git；时间线记录 `code_edit` / `code_edit_summary`；
+- 未配置可用 LLM 或未开启工具循环时，即使开关打开也不会出现编辑工具，并记录 `edit_skipped` 事件。
 
 配置 `base_url / model / api_key` 有两种方式：
 

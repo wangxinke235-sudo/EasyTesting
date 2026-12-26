@@ -18,8 +18,9 @@ from typing import Any, Callable, Type
 
 from ..framework.case import CaseResult, TestContext
 from ..framework.knowledge import KnowledgeBase
+from .edit_gateway import EditGateway
 from .llm import LlmClient, LlmError
-from .tools import TOOL_SCHEMAS, AgentToolkit
+from .tools import EDIT_TOOL_NAMES, AgentToolkit, available_tool_schemas
 
 MAX_LLM_STEPS = 4
 LLM_DIAGNOSIS_BUDGET_S = 75.0
@@ -50,6 +51,7 @@ class Diagnosis:
     llm_used: bool = False
     llm_error: str = ""
     analysis: str = ""
+    edits: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -62,6 +64,7 @@ class Diagnosis:
             "llm_used": self.llm_used,
             "llm_error": self.llm_error,
             "analysis": self.analysis,
+            "edits": self.edits,
         }
 
 
@@ -223,12 +226,29 @@ def _render_analysis(diag: Diagnosis) -> str:
     return "\n".join(lines)
 
 
-def _build_system_prompt(kb: KnowledgeBase | None) -> str:
+def _build_system_prompt(kb: KnowledgeBase | None,
+                         edit_gateway: EditGateway | None = None) -> str:
     kb_ctx = kb.prompt_context(max_chars=1500) if kb else "(no knowledge base)"
+    edit_ctx = ""
+    scopes = edit_gateway.available_scopes() if edit_gateway is not None else []
+    if scopes:
+        scope_text = "、".join(
+            "项目用例脚本 cases/（edit_case_script / read_case_script）" if s == "case"
+            else "固件源码（edit_firmware_file / read_firmware_file）"
+            for s in scopes
+        )
+        edit_ctx = (
+            f"\n本次定位被授权临时修改代码，可编辑范围：{scope_text}。\n"
+            "修改必须通过对应 edit 工具做精确单次文本替换；先 read 原文件再改，old_text 必须与文件内容完全一致且只出现一次。\n"
+            "禁止修改知识库、cases/ 之外的项目文件、固件 build/out/artifacts 目录；禁止执行 git/shell 命令或任何提交操作。\n"
+            "修改仅用于验证修复思路，本次运行结束后会自动还原现场，并把改动备份为 patch 展示在 Web 页面；"
+            "最终结论需说明修改了哪些文件，不要声称已提交。\n"
+        )
     return (
         "你是低功耗固件自动化测试平台的失败诊断 Agent。\n"
         "目标：定位用例失败根因并给出可执行的修复/排查建议。\n"
         "只能使用只读探针命令（md/cur_freq/temp dumpall/ppu dfx/amu read/pmc_stat/thermal read/dpm scale）。\n"
+        f"{edit_ctx}"
         "工具调用最多 1-2 次，不要重复调用同一工具；拿到足够信息就立刻输出最终 JSON 结论。\n"
         "先看失败检查点和用例步骤，再查知识库，再用探针验证，最后输出 JSON：\n"
         '{"root_cause": "...", "summary": "...", "hypotheses": [{"cause":"...","evidence":"...","suggestion":"...","confidence":"high|medium|low"}], "analysis": "..."}\n\n'
@@ -256,19 +276,21 @@ async def llm_diagnosis(
         "recent_steps": [s for s in result.steps[-30:] if not s.startswith("    ")][:20],
     }, ensure_ascii=False)
     messages: list[dict[str, Any]] = [
-        {"role": "system", "content": _build_system_prompt(kb)},
+        {"role": "system", "content": _build_system_prompt(kb, toolkit.edit_gateway)},
         {"role": "user", "content": user},
     ]
     deadline = time.monotonic() + LLM_DIAGNOSIS_BUDGET_S
-    for step in range(MAX_LLM_STEPS):
+    max_steps = MAX_LLM_STEPS + (2 if toolkit.edit_gateway is not None else 0)
+    tool_schemas = available_tool_schemas(toolkit.edit_gateway)
+    for step in range(max_steps):
         remaining = deadline - time.monotonic()
         if remaining <= 5:
             break
         # On the last allowed step force a conclusion instead of another tool call.
-        last_step = step == MAX_LLM_STEPS - 1
+        last_step = step == max_steps - 1
         if emit is not None:
             emit("llm", "模型推理", "向 LLM 请求下一步动作/结论" + ("（最后一步，要求直接给结论）" if last_step else ""))
-        use_tools = None if last_step else TOOL_SCHEMAS
+        use_tools = None if last_step else tool_schemas
         if last_step:
             messages.append({
                 "role": "user",
@@ -291,6 +313,7 @@ async def llm_diagnosis(
                         confidence=str(h.get("confidence", "medium")),
                     ))
             diag.probes = list(toolkit.probe_log)
+            diag.edits = list(toolkit.edit_log)
             return diag
         messages.append(msg)
         for tc in tool_calls:
@@ -301,9 +324,22 @@ async def llm_diagnosis(
             except json.JSONDecodeError:
                 args = {}
             output = await toolkit.call(name, args if isinstance(args, dict) else {})
-            output = output[:800]
+            max_out = 7000 if name in ("read_case_script", "read_firmware_file") else 800
+            output = output[:max_out]
             if emit is not None:
                 emit("tool_call", f"调用工具 {name}", f"参数 {json.dumps(args, ensure_ascii=False)[:200]}\n结果 {output[:300]}")
+                if name in EDIT_TOOL_NAMES:
+                    try:
+                        payload = json.loads(output)
+                    except (json.JSONDecodeError, TypeError):
+                        payload = None
+                    if isinstance(payload, dict) and payload.get("ok") and name in (
+                            "edit_case_script", "edit_firmware_file"):
+                        emit("code_edit", f"定位时修改代码：{payload.get('display', name)}",
+                             "已通过受控编辑网关修改；运行结束将自动还原并备份补丁")
+                    elif isinstance(payload, dict) and payload.get("denied"):
+                        emit("code_edit_denied", f"代码修改被拒绝：{name}",
+                             str(payload.get("error", ""))[:300])
             messages.append({
                 "role": "tool",
                 "tool_call_id": tc.get("id", ""),
@@ -333,6 +369,7 @@ async def llm_diagnosis(
                 confidence=str(h.get("confidence", "medium")),
             ))
     diag.probes = list(toolkit.probe_log)
+    diag.edits = list(toolkit.edit_log)
     return diag
 
 
@@ -509,10 +546,12 @@ async def diagnose_case(
     case_classes: dict[str, Type],
     llm: LlmClient | None,
     emit: EmitFn | None = None,
+    edit_gateway: EditGateway | None = None,
 ) -> Diagnosis:
-    toolkit = AgentToolkit(ctx, kb, case_classes)
+    toolkit = AgentToolkit(ctx, kb, case_classes, edit_gateway=edit_gateway)
     rule_diag = await rule_based_diagnosis(result, toolkit, kb, emit)
     if llm is None or not llm.cfg.usable:
+        rule_diag.edits = list(toolkit.edit_log)
         return rule_diag
     try:
         if getattr(llm.cfg, "tool_loop", False):
@@ -521,6 +560,7 @@ async def diagnose_case(
             llm_diag = await single_shot_diagnosis(result, rule_diag, kb, llm, emit)
     except LlmError as exc:
         rule_diag.llm_error = str(exc)
+        rule_diag.edits = list(toolkit.edit_log)
         return rule_diag
     # merge: LLM narrative + rule-based hypotheses (dedup by cause)
     seen = {h.cause for h in llm_diag.hypotheses}
@@ -535,4 +575,6 @@ async def diagnose_case(
         llm_diag.root_cause = rule_diag.root_cause
     if not llm_diag.summary:
         llm_diag.summary = rule_diag.summary
+    if not llm_diag.edits:
+        llm_diag.edits = list(toolkit.edit_log)
     return llm_diag

@@ -81,6 +81,7 @@ uv run swarmtest build                   # 构建固件（配置指定 defconfig
 uv run swarmtest eval run workspace/projects/<project>/evals/smoke_suite.py --sim  # 评测套件
 uv run swarmtest knowledge show       # 查看当前项目知识库
 uv run swarmtest agent run --sim      # Agent 执行+定位（默认读取当前项目知识库）
+uv run swarmtest agent run --sim --allow-edits  # 定位时允许临时修改用例/固件（结束还原并备份 patch）
 uv run swarmtest web --port 8080         # Web 工作台
 uv run swarmtest export --format xlsx                       # 导出用例表单 Excel（21 列，与上传表单同构）
 uv run swarmtest export --format xlsx --cases AMU_001 DPMP_004

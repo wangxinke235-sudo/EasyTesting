@@ -572,12 +572,16 @@ export default function App() {
                     <SectionTitle>执行与定位时间线</SectionTitle>
                     <div className="relative ml-1 border-l border-[var(--border)] pl-4">
                       {events.map(ev => {
-                        const bad = ["case_fail", "case_error", "diagnosis_result", "restore_error", "vcs_violation", "patch_persist_error"].includes(ev.kind);
+                        const bad = ["case_fail", "case_error", "diagnosis_result", "restore_error", "vcs_violation", "patch_persist_error", "code_edit_denied"].includes(ev.kind);
                         const good = ["case_pass", "run_finish", "restore_done"].includes(ev.kind);
-                        const accent = ["llm", "tool_call", "probe", "diagnosis_start", "patch_captured", "stale_recovery"].includes(ev.kind);
+                        const accent = ["llm", "tool_call", "probe", "diagnosis_start", "patch_captured", "stale_recovery", "code_edit", "code_edit_summary"].includes(ev.kind);
                         const patchBadge = {
                           guard_snapshot: ["neutral", "现场快照"],
                           patch_captured: ["accent", "代码修改"],
+                          code_edit: ["accent", "定位修改"],
+                          code_edit_summary: ["accent", "修改汇总"],
+                          code_edit_denied: ["fail", "修改被拒"],
+                          edit_skipped: ["warn", "修改未启用"],
                           restore_done: ["pass", "已恢复"],
                           restore_error: ["fail", "恢复异常"],
                           vcs_violation: ["fail", "VCS 异常"],

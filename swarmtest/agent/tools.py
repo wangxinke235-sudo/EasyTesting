@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import inspect
+import json
 from pathlib import Path
 from typing import Any, Type
 
 from ..framework.case import TestContext
 from ..framework.knowledge import KnowledgeBase
 from ..framework.target_machine import TargetMachine
+from .edit_gateway import EditGateway, EditGatewayError
+from .permissions import Capability, PermissionDenied
 
 # Read-only probes are always safe to run during diagnosis; anything else is
 # only replayed when explicitly allowed.
@@ -86,17 +89,104 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
 ]
 
+CASE_EDIT_TOOL_SCHEMAS: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "read_case_script",
+            "description": ("Read a project case script by path relative to the project cases/ "
+                            "directory (e.g. low_power.py)."),
+            "parameters": {
+                "type": "object",
+                "properties": {"path": {"type": "string", "description": "Case script path under cases/"}},
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "edit_case_script",
+            "description": ("Temporarily modify a project case script under cases/ by replacing exactly "
+                            "one exact occurrence of old_text with new_text. Changes are restored at run "
+                            "end and backed up as a patch; never commit to git."),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Case script path under cases/"},
+                    "old_text": {"type": "string", "description": "Exact existing text to replace"},
+                    "new_text": {"type": "string", "description": "Replacement text"},
+                },
+                "required": ["path", "old_text", "new_text"],
+            },
+        },
+    },
+]
+
+FIRMWARE_EDIT_TOOL_SCHEMAS: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "read_firmware_file",
+            "description": ("Read a firmware source file by path relative to the firmware repository "
+                            "root (e.g. src/main.c)."),
+            "parameters": {
+                "type": "object",
+                "properties": {"path": {"type": "string", "description": "Path relative to firmware repo root"}},
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "edit_firmware_file",
+            "description": ("Temporarily modify a firmware source file by replacing exactly one exact "
+                            "occurrence of old_text with new_text. Build outputs are excluded; changes are "
+                            "restored at run end and backed up as a patch; never commit to git."),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Path relative to firmware repo root"},
+                    "old_text": {"type": "string", "description": "Exact existing text to replace"},
+                    "new_text": {"type": "string", "description": "Replacement text"},
+                },
+                "required": ["path", "old_text", "new_text"],
+            },
+        },
+    },
+]
+
+EDIT_TOOL_NAMES = {
+    "read_case_script", "edit_case_script",
+    "read_firmware_file", "edit_firmware_file",
+}
+
+
+def available_tool_schemas(gateway: EditGateway | None = None) -> list[dict[str, Any]]:
+    """Return base diagnosis tools plus edit tools granted by the gateway profile."""
+    schemas = list(TOOL_SCHEMAS)
+    if gateway is not None:
+        if gateway.allows("case"):
+            schemas.extend(CASE_EDIT_TOOL_SCHEMAS)
+        if gateway.allows("firmware"):
+            schemas.extend(FIRMWARE_EDIT_TOOL_SCHEMAS)
+    return schemas
+
 
 class AgentToolkit:
     """Executes agent tools against a live target and the project knowledge base."""
 
     def __init__(self, ctx: TestContext, kb: KnowledgeBase | None,
-                 case_classes: dict[str, Type]) -> None:
+                 case_classes: dict[str, Type],
+                 edit_gateway: EditGateway | None = None) -> None:
         self.ctx = ctx
         self.kb = kb
         self.case_classes = case_classes
+        self.edit_gateway = edit_gateway
         self.target: TargetMachine | None = None
         self.probe_log: list[dict[str, Any]] = []
+        self.edit_log: list[dict[str, Any]] = []
 
     async def connect(self, target_name: str = "ipu") -> TargetMachine:
         tm = await self.ctx.target(target_name)
@@ -144,9 +234,68 @@ class AgentToolkit:
         if cls is None:
             return f"unknown case {name!r}"
         try:
-            return inspect.getsource(cls)[:4000]
+            source = inspect.getsource(cls)
         except (OSError, TypeError) as exc:
             return f"source unavailable: {exc}"
+        if self.edit_gateway is not None:
+            rel = self.edit_gateway.case_relative_for_class(cls)
+            if rel:
+                return f"# file: {rel}\n{source}"[:4000]
+        return source[:4000]
+
+    @staticmethod
+    def _edit_error(tool: str, exc: Exception, *, denied: bool = False) -> str:
+        return json.dumps({
+            "ok": False, "denied": denied, "tool": tool, "error": str(exc),
+        }, ensure_ascii=False)
+
+    def _require_gateway(self, scope: str, tool: str) -> tuple[EditGateway | None, str | None]:
+        gw = self.edit_gateway
+        if gw is None:
+            return None, self._edit_error(
+                tool, EditGatewayError("code edits are not enabled for this run"), denied=True)
+        if not gw.allows(scope):
+            capability = Capability.CASE_EDIT if scope == "case" else Capability.FIRMWARE_EDIT
+            return None, self._edit_error(
+                tool, PermissionDenied(capability, gw.profile.name, f"edit {scope}"), denied=True)
+        return gw, None
+
+    def _read_code_file(self, scope: str, tool: str, path: Any) -> str:
+        gw, err = self._require_gateway(scope, tool)
+        if err or gw is None:
+            return err or self._edit_error(tool, EditGatewayError("edit gateway unavailable"), denied=True)
+        try:
+            res = gw.read_file(scope, path)
+        except PermissionDenied as exc:
+            return self._edit_error(tool, exc, denied=True)
+        except EditGatewayError as exc:
+            return self._edit_error(tool, exc)
+        content = res.get("content", "")
+        truncated = len(content) > 6000
+        if truncated:
+            content = content[:6000]
+        return json.dumps({
+            "ok": True, "tool": tool, "scope": res["scope"], "path": res["path"],
+            "display": res["display"], "content": content, "truncated": truncated,
+        }, ensure_ascii=False)
+
+    def _apply_code_edit(self, scope: str, tool: str, args: dict[str, Any]) -> str:
+        gw, err = self._require_gateway(scope, tool)
+        if err or gw is None:
+            return err or self._edit_error(tool, EditGatewayError("edit gateway unavailable"), denied=True)
+        try:
+            record = gw.apply_edit(
+                scope, args.get("path"), args.get("old_text", ""), args.get("new_text", ""),
+            )
+        except PermissionDenied as exc:
+            return self._edit_error(tool, exc, denied=True)
+        except EditGatewayError as exc:
+            return self._edit_error(tool, exc)
+        self.edit_log.append(record)
+        return json.dumps({
+            "ok": True, "tool": tool, **record,
+            "note": "修改将在本次运行结束后自动还原并备份为 patch；不会提交到 git。",
+        }, ensure_ascii=False)
 
     async def call(self, name: str, args: dict[str, Any]) -> str:
         try:
@@ -173,4 +322,12 @@ class AgentToolkit:
             return self.read_knowledge_doc(str(args.get("name", "")))
         if name == "read_case_source":
             return self.read_case_source(str(args.get("name", "")))
+        if name == "read_case_script":
+            return self._read_code_file("case", name, args.get("path", ""))
+        if name == "edit_case_script":
+            return self._apply_code_edit("case", name, args)
+        if name == "read_firmware_file":
+            return self._read_code_file("firmware", name, args.get("path", ""))
+        if name == "edit_firmware_file":
+            return self._apply_code_edit("firmware", name, args)
         return f"error: unknown tool {name!r}"

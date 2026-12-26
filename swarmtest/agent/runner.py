@@ -16,8 +16,9 @@ from ..framework.workspace_guard import (
     GuardResult, acquire_guard_lock, build_workspace_guard,
 )
 from .diagnose import Diagnosis, diagnose_case
+from .edit_gateway import build_edit_gateway
 from .llm import LlmClient, LlmConfig
-from .permissions import OPERATOR_PROFILE, PermissionProfile
+from .permissions import Capability, OPERATOR_PROFILE, PermissionProfile
 from .store import AgentStore, new_agent_run_id
 
 
@@ -339,10 +340,22 @@ class AgentRunner:
         logger = StepLogger(log_path)
         ctx = TestContext(config=self.config, case_name=name, run_dir=self.run_root,
                           logger=logger, checks=CheckRecorder())
+        edit_gateway = None
+        allow_edits = bool((self.config.run_policy or {}).get("allow_diagnose_edits", False))
+        if allow_edits and (
+                self.permissions.allows(Capability.CASE_EDIT)
+                or self.permissions.allows(Capability.FIRMWARE_EDIT)):
+            edit_gateway = build_edit_gateway(
+                self.config, profile=self.permissions, project=self.project)
+        tool_loop = bool(self.llm and self.llm.cfg.usable and self.llm.cfg.tool_loop)
+        if edit_gateway is not None and edit_gateway.available_scopes() and not tool_loop:
+            self.event("edit_skipped", "定位代码修改未启用",
+                       "项目已允许定位时修改代码，但当前未配置可用的 AI 工具循环（llm.tool_loop=true）")
         try:
             diag = await diagnose_case(
                 result, ctx, self.kb, CASE_BY_NAME, self.llm,
                 emit=lambda k, t, d="": self.event(k, t, d),
+                edit_gateway=edit_gateway,
             )
         finally:
             try:
@@ -353,6 +366,11 @@ class AgentRunner:
         self.diagnoses[name] = diag
         self.event("diagnosis_result", f"{name} 定位结论", diag.analysis[:1500],
                    diag.to_dict())
+        if diag.edits:
+            self.event("code_edit_summary",
+                       f"{name} 定位期间修改了 {len(diag.edits)} 个文件",
+                       "；".join(f"{e.get('action')} {e.get('display')}" for e in diag.edits[:8]),
+                       {"edits": diag.edits, "restored_at_run_end": True})
         return diag.to_dict()
 
     def _build_final_analysis(self, passed: int, total: int, failed: list[dict[str, Any]]) -> str:

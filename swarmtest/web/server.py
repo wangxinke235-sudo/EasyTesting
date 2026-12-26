@@ -34,7 +34,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from ..agent.permissions import (
     CHAT_PROFILE, Capability, KNOWLEDGE_EDITOR_PROFILE, OPERATOR_PROFILE,
-    PermissionProfile,
+    PermissionProfile, resolve_run_profile,
 )
 from ..agent.runner import AgentRunner, make_agent_runner
 from ..agent.store import AgentStore, new_agent_run_id
@@ -749,8 +749,8 @@ class AgentService:
                   environment_id: str | None = None,
                   prefix: str | None = None,
                   permissions: PermissionProfile | None = None) -> dict[str, Any]:
-        profile = permissions or OPERATOR_PROFILE
-        profile.require(Capability.RUN_CASES, "start_run")
+        requested_profile = permissions or OPERATOR_PROFILE
+        requested_profile.require(Capability.RUN_CASES, "start_run")
         if self._registry is not None:
             all_cases, by_name = self._registry.cases, self._registry.by_name
         else:
@@ -788,6 +788,10 @@ class AgentService:
         if faults:
             cfg.sim = dict(cfg.sim or {})
             cfg.sim["faults"] = faults
+        profile = resolve_run_profile(
+            requested_profile,
+            allow_diagnose_edits=bool((cfg.run_policy or {}).get("allow_diagnose_edits", False)),
+        )
         runner = make_agent_runner(cfg, store=self.store, run_id=run_id,
                                    knowledge_dir=self.knowledge_dir,
                                    project=project_name or None,

@@ -1052,7 +1052,8 @@ def test_project_settings_api_and_legacy_migration(tmp_path: Path,
         assert saved["firmware"]["defconfig"] == "new_defconfig"
         assert saved["firmware"]["repo_dir"] == "../fw"  # untouched field preserved
         assert saved["run_policy"] == {"timeout_s": 45, "retries": 2,
-                                       "auto_diagnose": False, "tags": ["smoke", "dpm"]}
+                                       "auto_diagnose": False, "allow_diagnose_edits": False,
+                                       "tags": ["smoke", "dpm"]}
         # persisted in project config.json and live service config
         on_disk = json.loads((proj_root / "config.json").read_text(encoding="utf-8"))
         assert on_disk["firmware"]["defconfig"] == "new_defconfig"

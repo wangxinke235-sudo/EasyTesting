@@ -95,3 +95,31 @@ KNOWLEDGE_EDITOR_PROFILE = PermissionProfile.of(
     Capability.KNOWLEDGE_READ,
     Capability.KNOWLEDGE_WRITE,
 )
+
+# Operator-launched runs may hold scoped code-edit capabilities while
+# diagnosing failures, but only when the project explicitly enables
+# run_policy.allow_diagnose_edits. Never knowledge writes or VCS commits.
+REMEDIATION_PROFILE = PermissionProfile.of(
+    "operator_remediation",
+    Capability.KNOWLEDGE_READ,
+    Capability.CASES_READ,
+    Capability.RUN_CASES,
+    Capability.GET_STATUS,
+    Capability.DIAGNOSE,
+    Capability.CASE_EDIT,
+    Capability.FIRMWARE_EDIT,
+)
+
+
+def resolve_run_profile(profile: PermissionProfile | None, *,
+                        allow_diagnose_edits: bool) -> PermissionProfile:
+    """Resolve the effective run profile without letting chat escalate.
+
+    Only an operator-started run can be promoted to the remediation profile
+    when the project policy enables code edits. Chat-triggered runs always
+    keep CHAT_PROFILE regardless of the project switch.
+    """
+    base = profile or OPERATOR_PROFILE
+    if (base is OPERATOR_PROFILE or base.name == "operator") and allow_diagnose_edits:
+        return REMEDIATION_PROFILE
+    return base

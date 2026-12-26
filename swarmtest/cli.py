@@ -205,6 +205,8 @@ def main(argv: list[str] | None = None) -> int:
     p_agent_run.add_argument("--run-id", default=None)
     p_agent_run.add_argument("--run-prefix", default=None,
                              help="custom run id prefix for this run (default: agent)")
+    p_agent_run.add_argument("--allow-edits", action="store_true",
+                             help="allow diagnosis to temporarily edit case/firmware code (restored after run, patch saved)")
     p_agent_run.set_defaults(func=lambda a: asyncio.run(_agent_run(a)))
     p_agent_runs = agent_sub.add_parser("runs", help="list agent runs")
     p_agent_runs.add_argument("--out", default=None)
@@ -346,11 +348,14 @@ def _knowledge_resolve(args: argparse.Namespace) -> int:
 
 
 async def _agent_run(args: argparse.Namespace) -> int:
+    from .agent.permissions import OPERATOR_PROFILE, resolve_run_profile
     from .agent.runner import make_agent_runner
     from .agent.store import AgentStore, new_agent_run_id
     from .cases.registry import CASE_BY_NAME
 
     cfg, _ = _load_config(args.config)
+    if getattr(args, "allow_edits", False):
+        cfg.run_policy = {**(cfg.run_policy or {}), "allow_diagnose_edits": True}
     if args.cases:
         unknown = [n for n in args.cases if n not in CASE_BY_NAME]
         if unknown:
@@ -372,9 +377,14 @@ async def _agent_run(args: argparse.Namespace) -> int:
             knowledge_dir = kd if kd.is_dir() else None
         except FileNotFoundError:
             knowledge_dir = None
+    profile = resolve_run_profile(
+        OPERATOR_PROFILE,
+        allow_diagnose_edits=bool((cfg.run_policy or {}).get("allow_diagnose_edits", False)),
+    )
     runner = make_agent_runner(cfg, store=store, run_id=run_id,
                                knowledge_dir=knowledge_dir,
-                               patch_dir=out_dir / "runs" / run_id / "patches")
+                               patch_dir=out_dir / "runs" / run_id / "patches",
+                               permissions=profile)
     sim = await prepare_sim(cfg, force_sim=args.sim)
     try:
         result = await runner.run(cases)

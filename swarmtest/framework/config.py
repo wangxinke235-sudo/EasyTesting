@@ -76,7 +76,8 @@ class PlatformConfig:
 
 
 def default_run_policy() -> dict[str, Any]:
-    return {"timeout_s": 0, "retries": 0, "auto_diagnose": True, "tags": []}
+    return {"timeout_s": 0, "retries": 0, "auto_diagnose": True, "tags": [],
+            "allow_diagnose_edits": False}
 
 
 def normalize_run_policy(value: Any) -> dict[str, Any]:
@@ -93,6 +94,7 @@ def normalize_run_policy(value: Any) -> dict[str, Any]:
     except (TypeError, ValueError):
         pass
     out["auto_diagnose"] = bool(value.get("auto_diagnose", True))
+    out["allow_diagnose_edits"] = bool(value.get("allow_diagnose_edits", False))
     tags = value.get("tags", [])
     if isinstance(tags, str):
         tags = [t.strip() for t in tags.replace("，", ",").split(",") if t.strip()]

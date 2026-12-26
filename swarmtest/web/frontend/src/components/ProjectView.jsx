@@ -10,7 +10,7 @@ const EMPTY = {
     remote_dir: "", remote_name: "", load_command: "", verify_command: "",
     load_timeout: 120, verify_expect: "",
   },
-  run_policy: { timeout_s: 0, retries: 0, auto_diagnose: true, tags: [] },
+  run_policy: { timeout_s: 0, retries: 0, auto_diagnose: true, allow_diagnose_edits: false, tags: [] },
 };
 
 export default function ProjectView() {
@@ -53,6 +53,7 @@ export default function ProjectView() {
           timeout_s: Number(form.run_policy.timeout_s || 0),
           retries: Number(form.run_policy.retries || 0),
           auto_diagnose: !!form.run_policy.auto_diagnose,
+          allow_diagnose_edits: !!form.run_policy.allow_diagnose_edits,
           tags: typeof form.run_policy.tags === "string"
             ? form.run_policy.tags.split(/[,，]/).map(s => s.trim()).filter(Boolean)
             : (form.run_policy.tags || []),
@@ -153,6 +154,11 @@ export default function ProjectView() {
                   onChange={e => setPolicy("auto_diagnose", e.target.checked)} />
                 失败自动诊断
               </label>
+              <label className="flex items-end gap-2 pb-1.5 text-[13px]">
+                <input type="checkbox" checked={!!form.run_policy.allow_diagnose_edits}
+                  onChange={e => setPolicy("allow_diagnose_edits", e.target.checked)} />
+                允许定位时修改用例/固件代码（结束自动还原并备份 patch）
+              </label>
               <label className="col-span-3 block">
                 <span className="mb-1 block text-[12px] text-gray-500">默认标签过滤（逗号分隔，留空=不限制）</span>
                 <input value={form.run_policy.tags ?? ""}
@@ -163,6 +169,8 @@ export default function ProjectView() {
             </div>
             <p className="mt-2 text-[11px] text-gray-400">
               运行策略对项目下所有环境生效；环境只描述设备连接（DUT / 端口 / 模拟器）与可选 AI 覆盖。
+              启用“允许定位时修改”需要 AI 工具循环（AI 设置中开启 tool_loop）；仅手动运行的定位可修改 cases/ 用例脚本与固件源码，
+              对话触发的运行始终无修改权限；运行结束自动恢复现场并备份 patch，不会提交到 git。
             </p>
           </Panel>
 
