@@ -677,6 +677,20 @@ class _IPUAdapter(_Adapter):
             ok, f"{hex(addr)} val err, expect {hex(val)}, but read {get_reg.get_hex(l, r)}"
         )
 
+    def md_log_decode_map(self, lines: list[str]) -> dict[int, int]:
+        """Parse md output keyed by line address so a short/merged line cannot shift words."""
+        memory_values: dict[int, int] = {}
+        pattern = re.compile(r"(0x[0-9a-fA-F]+):\s*([^|]*)")
+        for line in lines:
+            for match in pattern.finditer(line):
+                base_addr = int(match.group(1), 16)
+                words = re.findall(r"0x[0-9a-fA-F]+", match.group(2))
+                if len(words) != 4:
+                    continue
+                for index, word in enumerate(words):
+                    memory_values[base_addr + index * 4] = int(word, 16)
+        return memory_values
+
     def md_log_decode(self, lines: list[str]) -> list[int]:
         pattern = re.compile(r"0x[0-9a-fA-F]+:\s+((?:0x[0-9a-fA-F]+\s*)+)")
         values: list[int] = []
@@ -687,16 +701,36 @@ class _IPUAdapter(_Adapter):
         return values
 
     async def read_addrs(self, addr: int, length: int) -> list[int]:
-        values: list[int] = []
         if length == 0:
             length = 4
-        while length > 0:
-            chunk = min(length, 0x100)
-            lines = await self.run_command(f"md .4 {hex(addr)} {hex(chunk)}")
-            values.extend(self.md_log_decode(lines))
-            addr += chunk
-            length -= chunk
-        return values
+        max_chunk_size = 0x100
+        word_count = (length + 3) // 4
+        addresses = [addr + index * 4 for index in range(word_count)]
+        pending = set(addresses)
+        memory_values: dict[int, int] = {}
+        for _ in range(3):
+            if not pending:
+                break
+            missing = sorted(pending)
+            index = 0
+            while index < len(missing):
+                start = missing[index]
+                lines = await self.run_command(
+                    f"md .4 {hex(start)} {hex(max_chunk_size)}"
+                )
+                for read_addr, value in self.md_log_decode_map(lines).items():
+                    if read_addr in pending:
+                        memory_values[read_addr] = value
+                        pending.remove(read_addr)
+                limit = start + max_chunk_size
+                while index < len(missing) and missing[index] < limit:
+                    index += 1
+        if pending:
+            missing_text = ", ".join(hex(a) for a in sorted(pending)[:8])
+            raise RuntimeError(
+                f"md .4 {hex(addr)} read incomplete, missing addresses: {missing_text}"
+            )
+        return [memory_values[a] for a in addresses]
 
 
 # ---------------------------------------------------------------------------
