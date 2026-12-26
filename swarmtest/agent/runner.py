@@ -21,6 +21,16 @@ from .permissions import OPERATOR_PROFILE, PermissionProfile
 from .store import AgentStore, new_agent_run_id
 
 
+def _diff_stats(diff: str) -> tuple[int, int]:
+    additions = deletions = 0
+    for line in diff.splitlines():
+        if line.startswith("+") and not line.startswith("+++"):
+            additions += 1
+        elif line.startswith("-") and not line.startswith("---"):
+            deletions += 1
+    return additions, deletions
+
+
 class AgentRunner:
     """Runs cases one by one, records events in real time, diagnoses failures.
 
@@ -37,6 +47,7 @@ class AgentRunner:
         knowledge: KnowledgeBase | None = None,
         llm: LlmClient | None = None,
         run_root: Path | None = None,
+        patch_dir: Path | None = None,
         emit: Any = None,
         environment: dict[str, Any] | None = None,
         project: str | None = None,
@@ -51,6 +62,7 @@ class AgentRunner:
         self.kb = knowledge
         self.llm = llm
         self.run_root = run_root or Path("runs") / "agent" / run_id
+        self.patch_dir = Path(patch_dir) if patch_dir else self.run_root / "patches"
         self._emit = emit
         self._seq = 1
         self._cancelled = False
@@ -79,29 +91,86 @@ class AgentRunner:
             except Exception:  # noqa: BLE001
                 pass
 
-    def _emit_guard_events(self, result: GuardResult) -> None:
-        self.patches = [p.to_dict() for p in result.patches]
+    def _persist_patches(self, result: GuardResult) -> list[str]:
+        """Write each unified diff to disk and persist metadata in SQLite."""
+        errors: list[str] = []
+        if not result.patches:
+            self.patches = []
+            return errors
+        try:
+            self.patch_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            errors.append(f"create patch dir: {type(exc).__name__}: {exc}")
+        persisted: list[dict[str, Any]] = []
+        manifest_entries: list[dict[str, Any]] = []
         for patch in result.patches:
-            desc = ", ".join(f"{f['action']} {f['display']}" for f in patch.files[:5])
-            if len(patch.files) > 5:
-                desc += f" 等 {len(patch.files)} 个文件"
+            meta = patch.to_dict()
+            diff_text = meta.pop("diff", "") or ""
+            filename = f"{patch.patch_id}.patch"
+            file_path = self.patch_dir / filename
+            try:
+                if not self.patch_dir.is_dir():
+                    raise OSError(f"patch dir unavailable: {self.patch_dir}")
+                tmp = file_path.with_suffix(".patch.tmp")
+                tmp.write_text(diff_text, encoding="utf-8")
+                tmp.replace(file_path)
+            except OSError as exc:
+                errors.append(f"{filename}: {type(exc).__name__}: {exc}")
+            additions, deletions = _diff_stats(diff_text)
+            meta.update({
+                "run_id": self.run_id,
+                "patch_file": filename,
+                "additions": additions,
+                "deletions": deletions,
+                "file_count": len(patch.files),
+            })
+            try:
+                self.store.record_patch(self.run_id, meta)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"record {patch.patch_id}: {type(exc).__name__}: {exc}")
+            persisted.append({**meta, "diff": diff_text})
+            manifest_entries.append(meta)
+        try:
+            if self.patch_dir.is_dir():
+                tmp = self.patch_dir / "manifest.json.tmp"
+                tmp.write_text(json.dumps(
+                    {"run_id": self.run_id, "patches": manifest_entries},
+                    ensure_ascii=False, indent=1), encoding="utf-8")
+                tmp.replace(self.patch_dir / "manifest.json")
+        except OSError as exc:
+            errors.append(f"manifest.json: {type(exc).__name__}: {exc}")
+        self.patches = persisted
+        return errors
+
+    def _emit_guard_events(self, result: GuardResult, persist_errors: list[str]) -> None:
+        for patch in self.patches:
+            desc = ", ".join(f"{f['action']} {f['display']}" for f in patch.get("files", [])[:5])
+            if len(patch.get("files", [])) > 5:
+                desc += f" 等 {len(patch['files'])} 个文件"
             self.event(
                 "patch_captured",
-                f"捕获修改补丁：{patch.case_name}",
-                desc,
+                f"捕获修改补丁：{patch.get('case_name', 'run')}",
+                desc + (f"；备份 {patch.get('patch_file')}" if patch.get("patch_file") else ""),
                 {
-                    "patch_id": patch.patch_id,
-                    "case_name": patch.case_name,
-                    "kind": patch.kind,
-                    "files": patch.files,
-                    "restored": patch.restored,
-                    "restore_error": patch.restore_error,
-                    "truncated": patch.truncated,
+                    "patch_id": patch.get("patch_id"),
+                    "case_name": patch.get("case_name"),
+                    "kind": patch.get("kind"),
+                    "files": patch.get("files", []),
+                    "file_count": patch.get("file_count", len(patch.get("files", []))),
+                    "additions": patch.get("additions", 0),
+                    "deletions": patch.get("deletions", 0),
+                    "patch_file": patch.get("patch_file", ""),
+                    "restored": patch.get("restored", True),
+                    "restore_error": patch.get("restore_error", ""),
+                    "truncated": patch.get("truncated", False),
                 },
             )
         for violation in result.vcs_violations:
             self.event("vcs_violation", "检测到禁止的 VCS 状态变化",
                        json.dumps(violation, ensure_ascii=False), violation)
+        for err in persist_errors:
+            self.event("patch_persist_error", "补丁备份落盘失败", err,
+                       {"error": err})
         if result.errors or not result.restored:
             self.event("restore_error", "现场恢复存在异常",
                        "\n".join(result.errors)[:1500],
@@ -112,8 +181,14 @@ class AgentRunner:
             f"已恢复 {result.restored_files} 个修改文件；补丁 {len(result.patches)} 个",
             {"restored": result.restored, "restored_files": result.restored_files,
              "patches": len(result.patches), "errors": result.errors,
-             "vcs_violations": len(result.vcs_violations)},
+             "vcs_violations": len(result.vcs_violations),
+             "patch_persist_errors": persist_errors},
         )
+
+    def _finish_guard(self, guard: Any) -> None:
+        result = guard.finalize()
+        persist_errors = self._persist_patches(result)
+        self._emit_guard_events(result, persist_errors)
 
     async def run(self, case_classes: list[Type[TestCase]]) -> dict[str, Any]:
         guard = build_workspace_guard(
@@ -171,7 +246,7 @@ class AgentRunner:
             status = "completed" if not self._cancelled else "cancelled"
             if guard_started:
                 guard_started = False
-                self._emit_guard_events(guard.finalize())
+                self._finish_guard(guard)
             self.store.finish_run(self.run_id, status, verdict, final_analysis)
             self.event("run_finish", f"执行结束：{passed}/{len(self.case_results)} 通过",
                        final_analysis[:1500], {"verdict": verdict})
@@ -190,7 +265,7 @@ class AgentRunner:
             if guard_started:
                 guard_started = False
                 try:
-                    self._emit_guard_events(guard.finalize())
+                    self._finish_guard(guard)
                 except Exception:  # noqa: BLE001 - preserve original failure
                     pass
             raise
@@ -198,7 +273,7 @@ class AgentRunner:
             if guard_started:
                 guard_started = False
                 try:
-                    self._emit_guard_events(guard.finalize())
+                    self._finish_guard(guard)
                 except Exception:  # noqa: BLE001
                     pass
             if lock is not None:
@@ -301,7 +376,8 @@ def make_agent_runner(config: PlatformConfig, *, store: AgentStore,
                       emit: Any = None,
                       environment: dict[str, Any] | None = None,
                       project: str | None = None,
-                      permissions: PermissionProfile = OPERATOR_PROFILE) -> AgentRunner:
+                      permissions: PermissionProfile = OPERATOR_PROFILE,
+                      patch_dir: Path | None = None) -> AgentRunner:
     kb = None
     if knowledge_dir:
         try:
@@ -320,4 +396,5 @@ def make_agent_runner(config: PlatformConfig, *, store: AgentStore,
         environment=environment,
         project=project,
         permissions=permissions,
+        patch_dir=patch_dir,
     )

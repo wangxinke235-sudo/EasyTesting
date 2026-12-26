@@ -370,6 +370,39 @@ class AgentService:
         self.environment_store = self._resolve_environment_store()
         return self.list_projects()
 
+    def _patches_dir(self, run_id: str) -> Path:
+        return self.data_dir / "runs" / run_id / "patches"
+
+    def list_patches(self, run_id: str) -> list[dict[str, Any]]:
+        return self.store.get_patches(run_id)
+
+    def _patch_file_path(self, run_id: str, patch_file: str) -> Path | None:
+        name = str(patch_file or "")
+        if not name or Path(name).name != name or "/" in name or "\\" in name or ".." in name:
+            return None
+        base = self._patches_dir(run_id).resolve()
+        path = (base / name).resolve()
+        if path.parent != base:
+            return None
+        return path
+
+    def get_patch(self, run_id: str, patch_id: str) -> dict[str, Any] | None:
+        meta = self.store.get_patch(run_id, patch_id)
+        if meta is None:
+            return None
+        path = self._patch_file_path(run_id, meta.get("patch_file", ""))
+        if path is None or not path.is_file():
+            meta["diff"] = None
+            meta["diff_error"] = "patch file not found"
+            return meta
+        try:
+            meta["diff"] = path.read_text(encoding="utf-8")
+            meta["diff_error"] = ""
+        except OSError as exc:
+            meta["diff"] = None
+            meta["diff_error"] = f"{type(exc).__name__}: {exc}"
+        return meta
+
     def list_runs(self) -> list[dict[str, Any]]:
         """Agent runs belonging to the active project."""
         runs = self.store.list_runs()
@@ -759,7 +792,8 @@ class AgentService:
                                    knowledge_dir=self.knowledge_dir,
                                    project=project_name or None,
                                    environment=env_used.to_dict(redact=True) if env_used else None,
-                                   permissions=profile)
+                                   permissions=profile,
+                                   patch_dir=self.data_dir / "runs" / run_id / "patches")
         with self._lock:
             self._runners[run_id] = runner
 
@@ -1310,6 +1344,43 @@ def _make_handler(service: AgentService):
                 self.end_headers()
                 self.wfile.write(body)
                 return
+            if path.startswith("/api/agent/runs/") and path.endswith("/patches"):
+                run_id = unquote(path[len("/api/agent/runs/"):-len("/patches")])
+                if service.store.get_run(run_id) is None:
+                    self._send_json({"error": "run not found"}, 404)
+                    return
+                self._send_json({"patches": service.list_patches(run_id)})
+                return
+            if path.startswith("/api/agent/runs/") and "/patches/" in path:
+                rest = path[len("/api/agent/runs/"):]
+                run_id, _, tail = rest.partition("/patches/")
+                run_id = unquote(run_id)
+                patch_id, _, suffix = tail.partition("/")
+                patch_id = unquote(patch_id)
+                if not run_id or not patch_id or suffix not in ("", "download"):
+                    self._send_json({"error": "not found"}, 404)
+                    return
+                detail = service.get_patch(run_id, patch_id)
+                if detail is None:
+                    self._send_json({"error": "patch not found"}, 404)
+                    return
+                if suffix == "download":
+                    if detail.get("diff") is None:
+                        self._send_json({"error": detail.get("diff_error") or "patch file not found"}, 404)
+                        return
+                    body = str(detail["diff"]).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/plain; charset=utf-8")
+                    self.send_header("Content-Disposition", f'attachment; filename="{patch_id}.patch"')
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if detail.get("diff") is None:
+                    self._send_json({"error": detail.get("diff_error") or "patch file not found"}, 404)
+                    return
+                self._send_json({"patch": detail})
+                return
             if path.startswith("/api/agent/runs/") and path.endswith("/stream"):
                 run_id = path[len("/api/agent/runs/"):-len("/stream")]
                 self._stream_events(run_id, last_event_id=int(self.headers.get("Last-Event-ID") or 0))
@@ -1324,6 +1395,7 @@ def _make_handler(service: AgentService):
                     "run": run,
                     "cases": service.store.get_cases(run_id),
                     "events": service.store.get_events(run_id),
+                    "patches": service.list_patches(run_id),
                 })
                 return
             self._send_json({"error": "not found"}, 404)

@@ -373,7 +373,8 @@ async def _agent_run(args: argparse.Namespace) -> int:
         except FileNotFoundError:
             knowledge_dir = None
     runner = make_agent_runner(cfg, store=store, run_id=run_id,
-                               knowledge_dir=knowledge_dir)
+                               knowledge_dir=knowledge_dir,
+                               patch_dir=out_dir / "runs" / run_id / "patches")
     sim = await prepare_sim(cfg, force_sim=args.sim)
     try:
         result = await runner.run(cases)

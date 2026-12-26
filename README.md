@@ -94,7 +94,8 @@ uv run pytest -q                             # 框架回归
 `<case>/result.json`、`<case>/targets/*.log`。
 
 评测运行产物位于 `evals/`：`evals.db`、`runs/<run_id>/report.{json,md}`。
-Agent/Web 数据位于 `var/`：`agent.db`（运行、用例结果、事件时间线）。
+Agent/Web 数据位于 `var/`：`agent.db`（运行、用例结果、事件时间线、补丁元数据）与
+`web/runs/<run_id>/patches/`（运行中代码修改的 `.patch` 备份）。
 
 ## CIDA 执行机（TEPManager）
 

@@ -58,6 +58,12 @@ uv run swarmtest agent show [RUN_ID]
      `read_knowledge_doc`、`read_case_source`。
      LLM 不可用/超时/调用失败时自动回退到规则诊断，不中断执行。
 3. 运行结束生成最终分析：通过数、每个失败用例的根因与建议。
+4. 每次运行前后有现场保护：运行开始前快照当前项目工作区（`cases/`、`knowledge/`、`forms/`、
+   `case_meta.yaml`）与固件仓库；运行中发生的修改按用例归因生成 unified diff 补丁，
+   结束后写入 `<data_dir>/runs/<run_id>/patches/`（`<patch_id>.patch` 与 `manifest.json`）
+   并恢复到运行前现场。运行前已有的固件工作区改动会保留；Agent 不会执行 `git add/commit/push`，
+   若检测到 `HEAD`/分支/暂存区变化只告警（`vcs_violation`），不会自动回退。
+   时间线会记录 `guard_snapshot`、`patch_captured`、`restore_done`、`restore_error` 等事件。
 
 AI 接入点（`agent/llm.py` 为统一 OpenAI 兼容客户端）：
 
@@ -98,7 +104,12 @@ curl -s -X POST http://127.0.0.1:8080/api/settings/llm -H 'Content-Type: applica
 ```
 
 运行数据（不提交到 git，`.gitignore` 已排除 `var/`）：`var/agent/agent.db`，表
-`agent_runs` / `agent_cases` / `agent_events`。
+`agent_runs` / `agent_cases` / `agent_events` / `agent_patches`；补丁全文保存在
+`<data_dir>/runs/<run_id>/patches/`。
+
+权限边界：对话指令只能读取知识库，不能修改知识库、修改用例脚本/固件代码或执行 git 提交；
+知识库写操作仅由“知识库预览”页面的人工编辑接口触发。对话与手动运行触发的运行都会记录权限
+profile 到 `agent_runs.meta.permissions`，被拒绝的对话工具调用会记入 `tool_calls` 并标记 `denied`。
 
 ## 3. Web 工作台
 
@@ -112,12 +123,13 @@ uv run swarmtest web --port 8080 --knowledge workspace/projects/<project>/knowle
 - **运行记录列表** + 运行状态/结论徽标
 - **进度条与统计**：完成数/总数、通过/失败数
 - **用例执行情况**：逐用例状态、耗时、检查点通过数、诊断摘要
-- **用例详情**：错误、检查点表（步骤/预期/实际/结果）、执行日志（逐条带时间戳/级别/命令回显，可按“全部/检查点/日志/定位”分页查看并下载纯文本日志）、问题定位（根因、假设与建议、现场探针、知识库命中、定位思路）
-- **执行与定位时间线**：按序号展示所有事件（含探针、知识库检索、LLM 工具调用）
+- **用例详情**：错误、检查点表（步骤/预期/实际/结果）、执行日志（逐条带时间戳/级别/命令回显，可按“全部/检查点/日志/定位”分页查看并下载纯文本日志）、问题定位（根因、假设与建议、现场探针、知识库命中、定位思路）、代码修改备份（所属用例的补丁文件列表、增删行数、已还原/恢复失败徽标、diff 查看与 `.patch` 下载）
+- **代码修改备份**：运行详情顶部显示修改文件数与还原汇总徽标；恢复失败或 VCS 异常时红色警示并显示备份路径；页面列出本 run 的所有补丁，可展开查看 unified diff、下载 `.patch`
+- **执行与定位时间线**：按序号展示所有事件（含探针、知识库检索、LLM 工具调用，以及现场快照、补丁捕获、现场恢复、VCS 异常等专属样式）
 - **侧栏操作**：勾选用例、选择模拟器/真实目标、启动运行、取消运行、知识库检索
 - **知识库预览**（中间“知识库预览”页签）：文件列表（`project.yaml`/`address_map.yaml`/`registers.yaml`/`testpoints.yaml`/`docs/*.md`），点击预览内容、编辑保存、新建、删除、下载、上传文件
 - **对话指令**（右侧栏，类 fe2 AI Agent）：
-  - 配置 OpenAI 兼容模型后（“AI 设置”对话框填写 Base URL / Model / API Key / Temperature / Timeout，可运行时保存到 `agent.db` 的 `settings` 表，覆盖项目 `config.json` 的 `llm`），对话由 LLM 工具循环处理：模型可调用 `list_cases`、`run_cases`、`get_run_status`、`diagnose_cases`、`search_knowledge`、`list_knowledge_files`、`read_knowledge_file`，最多 8 步，最终用中文回答；
+  - 配置 OpenAI 兼容模型后（“AI 设置”对话框填写 Base URL / Model / API Key / Temperature / Timeout，可运行时保存到 `agent.db` 的 `settings` 表，覆盖项目 `config.json` 的 `llm`），对话由 LLM 工具循环处理：模型可调用 `list_cases`、`run_cases`、`get_run_status`、`diagnose_cases`、`search_knowledge`、`list_knowledge_files`、`read_knowledge_file`，最多 8 步，最终用中文回答；对话工具受能力档案约束，知识库只读，用户要求修改知识库时会提示去“知识库预览”手动编辑；
   - 未配置 AI 或 LLM 调用失败时自动回退到规则指令（运行/定位/状态/知识库/帮助），保证离线可用；
   - 触发运行后自动切换并实时跟踪该运行
 
@@ -131,7 +143,10 @@ API：
 | GET | `/api/knowledge/search?q=` | 知识库检索 |
 | POST | `/api/agent/run` | 启动后台 Agent 运行 `{"cases": [...], "sim": true}` |
 | GET | `/api/agent/runs` | 运行列表 |
-| GET | `/api/agent/runs/<id>` | 运行详情（run + cases + events，cases 内含 `logs` 日志事件） |
+| GET | `/api/agent/runs/<id>` | 运行详情（run + cases + events + patches，cases 内含 `logs` 日志事件，patches 为补丁元数据） |
+| GET | `/api/agent/runs/<id>/patches` | 本 run 的补丁元数据列表 |
+| GET | `/api/agent/runs/<id>/patches/<patch_id>` | 补丁详情（含 unified diff 文本） |
+| GET | `/api/agent/runs/<id>/patches/<patch_id>/download` | 下载 `.patch` 文件 |
 | GET | `/api/agent/runs/<id>/cases/<name>/logs` | 单用例纯文本日志 |
 | GET | `/api/agent/runs/<id>/stream` | SSE 实时事件流 |
 | POST | `/api/agent/runs/<id>/cancel` | 取消运行 |

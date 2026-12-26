@@ -4,6 +4,8 @@ Tables:
   agent_runs(run_id PK, started_at, finished_at, status, verdict, final_analysis, meta)
   agent_cases(run_id, case_name, seq, status, duration_s, error, checks, diagnosis, logs, PK(run_id, case_name))
   agent_events(id PK, run_id, seq, ts, kind, title, detail, data)
+  agent_patches(patch_id PK, run_id, case_name, kind, created_at, files, binary_files,
+                additions, deletions, file_count, truncated, restored, restore_error, patch_file)
 """
 from __future__ import annotations
 
@@ -99,6 +101,23 @@ class AgentStore:
                 data TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_agent_events_run ON agent_events(run_id, seq);
+            CREATE TABLE IF NOT EXISTS agent_patches (
+                patch_id TEXT PRIMARY KEY,
+                run_id TEXT NOT NULL,
+                case_name TEXT NOT NULL,
+                kind TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                files TEXT,
+                binary_files TEXT,
+                additions INTEGER NOT NULL DEFAULT 0,
+                deletions INTEGER NOT NULL DEFAULT 0,
+                file_count INTEGER NOT NULL DEFAULT 0,
+                truncated INTEGER NOT NULL DEFAULT 0,
+                restored INTEGER NOT NULL DEFAULT 1,
+                restore_error TEXT NOT NULL DEFAULT '',
+                patch_file TEXT NOT NULL DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS idx_agent_patches_run ON agent_patches(run_id, created_at);
             CREATE TABLE IF NOT EXISTS chat_conversations (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 title TEXT NOT NULL DEFAULT '',
@@ -204,6 +223,66 @@ class AgentStore:
             d["logs"] = json.loads(d.get("logs") or "[]")
             out.append(d)
         return out
+
+    # ---- patches --------------------------------------------------------
+    @staticmethod
+    def _patch_row(row: sqlite3.Row) -> dict[str, Any]:
+        d = dict(row)
+        d["files"] = json.loads(d.get("files") or "[]")
+        d["binary_files"] = json.loads(d.get("binary_files") or "[]")
+        d["truncated"] = bool(d.get("truncated"))
+        d["restored"] = bool(d.get("restored"))
+        return d
+
+    def record_patch(self, run_id: str, patch: dict[str, Any]) -> None:
+        """Persist patch metadata (the unified diff lives in a .patch file)."""
+        with self._lock, self._conn:
+            self._execute(
+                "INSERT INTO agent_patches(patch_id, run_id, case_name, kind, created_at, "
+                "files, binary_files, additions, deletions, file_count, truncated, restored, "
+                "restore_error, patch_file) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(patch_id) DO UPDATE SET run_id=excluded.run_id, "
+                "case_name=excluded.case_name, kind=excluded.kind, created_at=excluded.created_at, "
+                "files=excluded.files, binary_files=excluded.binary_files, "
+                "additions=excluded.additions, deletions=excluded.deletions, "
+                "file_count=excluded.file_count, truncated=excluded.truncated, "
+                "restored=excluded.restored, restore_error=excluded.restore_error, "
+                "patch_file=excluded.patch_file",
+                (
+                    patch.get("patch_id", ""),
+                    run_id,
+                    patch.get("case_name", "run"),
+                    patch.get("kind", ""),
+                    patch.get("created_at") or _now(),
+                    _dumps(patch.get("files") or []),
+                    _dumps(patch.get("binary_files") or []),
+                    int(patch.get("additions") or 0),
+                    int(patch.get("deletions") or 0),
+                    int(patch.get("file_count") or len(patch.get("files") or [])),
+                    1 if patch.get("truncated") else 0,
+                    1 if patch.get("restored", True) else 0,
+                    str(patch.get("restore_error") or ""),
+                    str(patch.get("patch_file") or ""),
+                ),
+            )
+
+    def get_patches(self, run_id: str) -> list[dict[str, Any]]:
+        rows = self._execute(
+            "SELECT patch_id, run_id, case_name, kind, created_at, files, binary_files, "
+            "additions, deletions, file_count, truncated, restored, restore_error, patch_file "
+            "FROM agent_patches WHERE run_id=? ORDER BY created_at, patch_id",
+            (run_id,),
+        ).fetchall()
+        return [self._patch_row(r) for r in rows]
+
+    def get_patch(self, run_id: str, patch_id: str) -> dict[str, Any] | None:
+        row = self._execute(
+            "SELECT patch_id, run_id, case_name, kind, created_at, files, binary_files, "
+            "additions, deletions, file_count, truncated, restored, restore_error, patch_file "
+            "FROM agent_patches WHERE run_id=? AND patch_id=?",
+            (run_id, patch_id),
+        ).fetchone()
+        return self._patch_row(row) if row is not None else None
 
     # ---- events ---------------------------------------------------------
     def add_event(self, run_id: str, seq: int, kind: str, title: str,
