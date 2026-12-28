@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
   ArrowLeft, Play, Clock, CheckCircle2, XCircle, FileText, ListChecks,
-  Terminal, BookOpen, History, Info, ChevronRight, RefreshCw,
+  Terminal, BookOpen, History, Info, ChevronRight, RefreshCw, Pencil, Check, X,
 } from "lucide-react";
 import { api } from "../api";
 import { Badge, Btn, Panel, SectionTitle } from "../ui";
@@ -47,17 +47,62 @@ function splitCriteria(text) {
     .map(s => s.replace(/^[-*•]\s*/, ""));
 }
 
+const PY_KEYWORDS = new Set([
+  "def", "class", "async", "await", "return", "import", "from", "if", "elif", "else",
+  "for", "while", "in", "not", "and", "or", "is", "None", "True", "False", "try",
+  "except", "finally", "with", "as", "pass", "break", "continue", "raise", "lambda",
+  "yield", "global", "nonlocal", "assert", "del",
+]);
+const PY_TOKEN_RE = /("""[\s\S]*?"""|'''[\s\S]*?'''|#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|@[A-Za-z_][\w.]*|\b0[xX][0-9a-fA-F]+\b|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
+
+function highlightPython(code) {
+  const out = [];
+  let last = 0;
+  let m;
+  PY_TOKEN_RE.lastIndex = 0;
+  while ((m = PY_TOKEN_RE.exec(code))) {
+    if (m.index > last) out.push({ text: code.slice(last, m.index), cls: "" });
+    const tok = m[0];
+    let cls = "";
+    if (tok.startsWith("#")) cls = "tok-com";
+    else if (tok.startsWith('"""') || tok.startsWith("'''") || tok.startsWith('"') || tok.startsWith("'")) cls = "tok-str";
+    else if (tok.startsWith("@")) cls = "tok-dec";
+    else if (/^0[xX]/.test(tok) || /^\d/.test(tok)) cls = "tok-num";
+    else if (PY_KEYWORDS.has(tok)) cls = "tok-kw";
+    else if (tok.length && tok[0] === tok[0].toUpperCase() && tok[0] !== tok[0].toLowerCase()) cls = "tok-cls";
+    out.push({ text: tok, cls });
+    last = m.index + tok.length;
+  }
+  if (last < code.length) out.push({ text: code.slice(last), cls: "" });
+  return out;
+}
+
+function CodeView({ code }) {
+  const tokens = useMemo(() => highlightPython(code || ""), [code]);
+  return (
+    <pre className="max-h-[62vh] overflow-auto rounded-md border border-[var(--border)] bg-[#fcfcfd] p-3 text-[12px] leading-5">
+      <code className="mono whitespace-pre">
+        {tokens.map((t, i) => t.cls ? <span key={i} className={t.cls}>{t.text}</span> : t.text)}
+      </code>
+    </pre>
+  );
+}
+
 function StatusBadge({ status }) {
   const tone = status === "passed" ? "pass" : status === "failed" || status === "error" || status === "timeout" ? "fail"
     : status === "running" || status === "partial" ? "warn" : "neutral";
   return <Badge tone={tone} dot>{status || "-"}</Badge>;
 }
 
-export default function CaseDetailPage({ caseName, onBack, onOpenRun, onRunCase }) {
+export default function CaseDetailPage({ caseName, onBack, onOpenRun, onRunCase, onCaseUpdated }) {
   const [detail, setDetail] = useState(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [tab, setTab] = useState("overview");
+  const [editingB, setEditingB] = useState(false);
+  const [bInput, setBInput] = useState("");
+  const [savingB, setSavingB] = useState(false);
+  const [bMsg, setBMsg] = useState("");
 
   async function load(name = caseName) {
     if (!name) return;
@@ -73,7 +118,27 @@ export default function CaseDetailPage({ caseName, onBack, onOpenRun, onRunCase 
     }
   }
 
-  useEffect(() => { setTab("overview"); load(caseName); }, [caseName]);
+  useEffect(() => { setTab("overview"); setEditingB(false); setBMsg(""); load(caseName); }, [caseName]);
+
+  async function saveBVersion() {
+    if (!caseName) return;
+    setSavingB(true);
+    setBMsg("");
+    try {
+      const data = await api(`/api/cases/${encodeURIComponent(caseName)}`, {
+        method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ b_version: bInput.trim() }),
+      });
+      setDetail(data);
+      setEditingB(false);
+      setBMsg("B版本已保存");
+      onCaseUpdated && onCaseUpdated();
+    } catch (e) {
+      setBMsg("保存失败：" + e.message);
+    } finally {
+      setSavingB(false);
+    }
+  }
 
   const c = detail?.case;
   const form = detail?.form;
@@ -135,7 +200,28 @@ export default function CaseDetailPage({ caseName, onBack, onOpenRun, onRunCase 
             </div>
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-gray-500">
               <span className="inline-flex items-center gap-1"><FolderIcon /> {c.category || "未分类"}</span>
-              {c.b_version && <span className="inline-flex items-center gap-1"><Badge tone="warn">B版本 {c.b_version}</Badge></span>}
+              {editingB ? (
+                <span className="inline-flex items-center gap-1">
+                  <input value={bInput} onChange={(e) => setBInput(e.target.value)}
+                    placeholder="如 B300 / B500" autoFocus
+                    onKeyDown={(e) => { if (e.key === "Enter") saveBVersion(); if (e.key === "Escape") { setEditingB(false); setBMsg(""); } }}
+                    className="mono w-28 rounded border border-[var(--border)] px-1.5 py-0.5 text-[12px] outline-none focus:border-[var(--accent)]" />
+                  <Btn variant="primary" className="!px-1.5 !py-0.5 !text-[11px]" disabled={savingB}
+                    onClick={saveBVersion} title="保存 B 版本"><Check size={12} /> 保存</Btn>
+                  <Btn className="!px-1.5 !py-0.5 !text-[11px]" disabled={savingB}
+                    onClick={() => { setEditingB(false); setBMsg(""); }} title="取消"><X size={12} /></Btn>
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1">
+                  {c.b_version
+                    ? <Badge tone="warn">B版本 {c.b_version}</Badge>
+                    : <span className="text-[12px] text-gray-400">B版本未设置</span>}
+                  <button onClick={() => { setBInput(c.b_version || ""); setEditingB(true); }}
+                    title="修改 B 版本"
+                    className="rounded p-0.5 text-gray-400 hover:text-[var(--accent)]"><Pencil size={12} /></button>
+                </span>
+              )}
+              {bMsg && <span className={`text-[11px] ${bMsg.startsWith("保存失败") ? "text-red-500" : "text-[var(--accent)]"}`}>{bMsg}</span>}
               {c.timeout && <span className="inline-flex items-center gap-1"><Clock size={12} /> 超时 {c.timeout}s</span>}
               {c.source?.file && (
                 <span className="mono inline-flex items-center gap-1"><FileText size={12} /> {c.source.file}:{c.source.line}</span>
@@ -296,9 +382,7 @@ export default function CaseDetailPage({ caseName, onBack, onOpenRun, onRunCase 
                   <span className="inline-flex items-center gap-1.5"><FileText size={12} /> 执行代码</span>
                 </SectionTitle>
                 {c.source?.code ? (
-                  <pre className="max-h-[62vh] overflow-auto rounded-md border border-[var(--border)] bg-[#fcfcfd] p-3 text-[12px] leading-5">
-                    <code className="mono whitespace-pre">{c.source.code}</code>
-                  </pre>
+                  <CodeView code={c.source.code} />
                 ) : (
                   <p className="text-[13px] text-gray-400">未找到该用例的源码文件。</p>
                 )}

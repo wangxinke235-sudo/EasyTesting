@@ -118,6 +118,8 @@ workspace/projects/<project>/
   > 项目 `case_meta.yaml` > 表单字段。
 - `b_version` 为用例 B 版本号（如 `B300`、`B500`，当前未定可留空），列表接口
   `/api/cases` 与详情接口均返回；详情页头部显示 `B版本` 徽标，表单信息区显示 `B版本` 行。
+  Web 详情页头部可点击铅笔直接修改并保存：`PUT /api/cases/<name>` `{"b_version": "B300"}`
+  （留空清除），写入项目 `case_meta.yaml` 并优先于用例类属性与表单字段。
 
 
 ## 知识库分层：通用知识库 + 项目知识库

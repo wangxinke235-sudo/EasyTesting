@@ -988,6 +988,20 @@ def test_case_detail_endpoint_exposes_metadata_and_runs(web_server, tmp_path: Pa
     assert detail["case"]["b_version"] == "B500"
     assert any(c.get("name") == "LOCAL_STATUS" and "b_version" in c
                for c in s.get(f"{base}/api/cases", timeout=5).json())
+
+    # B version can be edited from the web UI and persists in case_meta.yaml
+    updated = s.put(f"{base}/api/cases/LOCAL_STATUS", json={"b_version": "B300"}, timeout=5)
+    assert updated.status_code == 200
+    assert updated.json()["case"]["b_version"] == "B300"
+    listed = {c["name"]: c for c in s.get(f"{base}/api/cases", timeout=5).json()}
+    assert listed["LOCAL_STATUS"]["b_version"] == "B300"
+    meta_text = (proj_root / "case_meta.yaml").read_text(encoding="utf-8")
+    assert "B300" in meta_text
+    assert "description: 用例详细描述" in meta_text  # existing fields preserved
+    # clearing the B version removes the override
+    cleared = s.put(f"{base}/api/cases/LOCAL_STATUS", json={"b_version": ""}, timeout=5).json()
+    assert cleared["case"]["b_version"] == ""
+    assert s.put(f"{base}/api/cases/NOPE_CASE", json={"b_version": "B1"}, timeout=5).status_code == 404
     assert detail["case"]["preconditions"] == "固件已启动"
     assert detail["case"]["steps_meta"] == ["执行 cur_freq", "校验返回行数"]
     assert detail["case"]["success_criteria"] == ["cur_freq 返回行数大于 0"]

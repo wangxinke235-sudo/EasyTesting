@@ -42,3 +42,11 @@ body {
 
 @keyframes pulse-dot { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
 .pulse { animation: pulse-dot 1.2s ease-in-out infinite; }
+
+/* syntax highlighting for case source code */
+.tok-kw { color: #a626a4; font-weight: 600; }
+.tok-str { color: #50a14f; }
+.tok-com { color: #9ca3af; font-style: italic; }
+.tok-num { color: #986801; }
+.tok-dec { color: #e45649; }
+.tok-cls { color: #c18401; }

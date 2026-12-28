@@ -155,6 +155,19 @@ class AgentService:
             "product": getattr(cls, "product", ""),
         }
 
+    def case_list(self) -> list[dict[str, Any]]:
+        """Case catalog with project-level case_meta.yaml overrides applied."""
+        project = self._project()
+        meta_all = project.case_meta() if project is not None else {}
+        out = []
+        for cls in self.case_classes():
+            info = self.case_info(cls)
+            override = (meta_all.get(cls.name) or {}).get("b_version")
+            if override:
+                info["b_version"] = str(override).strip()
+            out.append(info)
+        return out
+
     def _case_form_row(self, cls: Any, meta_file: dict[str, Any] | None = None) -> dict[str, Any] | None:
         """Look up the Excel case-form row for a case via its form_id (or name)."""
         import json
@@ -216,8 +229,9 @@ class AgentService:
         meta = self.case_info(cls)
         if meta_file.get("form_id"):
             meta["form_id"] = meta_file["form_id"]
+        # b_version: project case_meta.yaml override wins so it can be edited from the web UI
         meta["b_version"] = (
-            str(getattr(cls, "b_version", "") or meta_file.get("b_version")
+            str(meta_file.get("b_version") or getattr(cls, "b_version", "")
                 or (form or {}).get("b_version") or "").strip()
         )
         def pick(attr: str, *keys: str, default=""):
@@ -276,6 +290,25 @@ class AgentService:
                 break
         detail["recent_runs"] = runs
         return detail
+
+    def update_case_meta(self, case_name: str,
+                         updates: dict[str, Any]) -> dict[str, Any] | None:
+        """Update per-case metadata (currently b_version) in project case_meta.yaml."""
+        classes = {c.name: c for c in self.case_classes()}
+        if case_name not in classes:
+            return None
+        project = self._project()
+        if project is None:
+            raise ValueError("project workspace not available")
+        allowed = {"b_version"}
+        clean = {k: v for k, v in (updates or {}).items() if k in allowed}
+        if "b_version" in clean:
+            raw = str(clean["b_version"] or "").strip()
+            if raw and not raw.upper().startswith("B"):
+                raw = "B" + raw
+            clean["b_version"] = raw
+        project.update_case_meta(case_name, clean)
+        return self.case_detail(case_name)
 
     @staticmethod
     def _case_run_summary(run: dict[str, Any], case: dict[str, Any]) -> dict[str, Any]:
@@ -1199,7 +1232,7 @@ def _make_handler(service: AgentService):
                 self._send_json(service.list_projects())
                 return
             if path == "/api/cases":
-                self._send_json([service.case_info(c) for c in service.case_classes()])
+                self._send_json(service.case_list())
                 return
             if path.startswith("/api/cases/"):
                 name = unquote(path[len("/api/cases/"):])
@@ -1353,6 +1386,19 @@ def _make_handler(service: AgentService):
                     self._send_json({"error": str(exc)}, 400)
                     return
                 self._send_json(settings)
+                return
+            if path.startswith("/api/cases/"):
+                name = unquote(path[len("/api/cases/"):])
+                body = self._read_body()
+                try:
+                    detail = service.update_case_meta(name, body)
+                except ValueError as exc:
+                    self._send_json({"error": str(exc)}, 400)
+                    return
+                if detail is None:
+                    self._send_json({"error": "case not found"}, 404)
+                    return
+                self._send_json(detail)
                 return
             if path.startswith("/api/environments/"):
                 env_id = path[len("/api/environments/"):]
