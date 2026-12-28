@@ -156,15 +156,20 @@ class AgentService:
         }
 
     def case_list(self) -> list[dict[str, Any]]:
-        """Case catalog with project-level case_meta.yaml overrides applied."""
+        """Case catalog with project-level case_meta.yaml overrides and last-status applied."""
         project = self._project()
         meta_all = project.case_meta() if project is not None else {}
+        runs = self.list_runs()
+        run_ids = [r["run_id"] for r in runs]
+        latest = self.store.latest_case_status(run_ids) if run_ids else {}
         out = []
         for cls in self.case_classes():
             info = self.case_info(cls)
             override = (meta_all.get(cls.name) or {}).get("b_version")
             if override:
                 info["b_version"] = str(override).strip()
+            info["last_status"] = (latest.get(cls.name) or {}).get("status", "")
+            info["last_run_id"] = (latest.get(cls.name) or {}).get("run_id", "")
             out.append(info)
         return out
 

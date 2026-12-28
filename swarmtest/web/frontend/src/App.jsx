@@ -162,6 +162,7 @@ export default function App() {
           setRunData(fresh);
           setEvents((fresh.events || []).slice().sort((a, b) => a.seq - b.seq));
           loadRuns();
+          try { setCases(await api("/api/cases")); } catch {}
         } catch {}
       });
       esRef.current = es;
@@ -186,6 +187,7 @@ export default function App() {
         if (fresh.run.finished_at) {
           closeStream();
           loadRuns();
+          try { setCases(await api("/api/cases")); } catch {}
         }
       } catch {}
     }, 1500);

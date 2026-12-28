@@ -166,6 +166,19 @@ class AgentStore:
             out.append(d)
         return out
 
+    def latest_case_status(self, run_ids: list[str]) -> dict[str, dict[str, Any]]:
+        """Latest execution outcome per case across the given runs (ordered newest first)."""
+        out: dict[str, dict[str, Any]] = {}
+        for run_id in run_ids:
+            rows = self._execute(
+                "SELECT case_name, status FROM agent_cases WHERE run_id=?", (run_id,)
+            ).fetchall()
+            for row in rows:
+                name = row["case_name"]
+                if name not in out:
+                    out[name] = {"status": row["status"], "run_id": run_id}
+        return out
+
     # ---- cases ----------------------------------------------------------
     def upsert_case(self, run_id: str, case_name: str, seq: int, status: str,
                     duration_s: float = 0.0, error: str | None = None,
