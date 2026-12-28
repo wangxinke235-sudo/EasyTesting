@@ -134,6 +134,7 @@ export default function CaseDetailPage({ caseName, onBack, onOpenRun, onRunCase 
             </div>
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-gray-500">
               <span className="inline-flex items-center gap-1"><FolderIcon /> {c.category || "未分类"}</span>
+              {c.b_version && <span className="inline-flex items-center gap-1"><Badge tone="warn">B版本 {c.b_version}</Badge></span>}
               {c.timeout && <span className="inline-flex items-center gap-1"><Clock size={12} /> 超时 {c.timeout}s</span>}
               {c.source?.file && (
                 <span className="mono inline-flex items-center gap-1"><FileText size={12} /> {c.source.file}:{c.source.line}</span>
@@ -182,6 +183,7 @@ export default function CaseDetailPage({ caseName, onBack, onOpenRun, onRunCase 
                     <div className="space-y-2">
                       <KeyValue label="用例 ID" mono>{form.id}</KeyValue>
                       <KeyValue label="用例名称">{form.name}</KeyValue>
+                      {(form.b_version || form.ver) && <KeyValue label="B版本/版本">{form.b_version || form.ver}</KeyValue>}
                       {form.path?.length > 0 && <KeyValue label="目录路径">{form.path.join(" / ")}</KeyValue>}
                       {form.feature && <KeyValue label="Feature">{form.feature}</KeyValue>}
                       {form.level && <KeyValue label="级别">{form.level}</KeyValue>}

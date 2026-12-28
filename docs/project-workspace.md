@@ -112,8 +112,10 @@ workspace/projects/<project>/
 - 数据接口：`GET /api/cases/<name>?run_limit=N` 返回 `case`（元数据）、`form`（表单行）、
   `knowledge`（相关文档/寄存器）、`recent_runs`（历史执行摘要）；`/api/cases` 列表额外返回
   `form_id` 与 `timeout`。
-- 用例详情元数据来源优先级：用例类属性（`description/preconditions/steps/success_criteria/form_id`）
+- 用例详情元数据来源优先级：用例类属性（`description/preconditions/steps/success_criteria/form_id/b_version`）
   > 项目 `case_meta.yaml` > 表单字段。
+- `b_version` 为用例 B 版本号（如 `B300`、`B500`，当前未定可留空），列表接口
+  `/api/cases` 与详情接口均返回；详情页头部显示 `B版本` 徽标，表单信息区显示 `B版本` 行。
 
 
 ## 知识库分层：通用知识库 + 项目知识库
