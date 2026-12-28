@@ -1002,6 +1002,25 @@ def test_case_detail_endpoint_exposes_metadata_and_runs(web_server, tmp_path: Pa
     cleared = s.put(f"{base}/api/cases/LOCAL_STATUS", json={"b_version": ""}, timeout=5).json()
     assert cleared["case"]["b_version"] == ""
     assert s.put(f"{base}/api/cases/NOPE_CASE", json={"b_version": "B1"}, timeout=5).status_code == 404
+
+    # batch B version update applies to all listed cases in one request
+    batch = s.put(f"{base}/api/cases/batch", timeout=5,
+                  json={"cases": ["LOCAL_STATUS"], "b_version": "500"})
+    assert batch.status_code == 200
+    body = batch.json()
+    assert body["updated"] == ["LOCAL_STATUS"]
+    assert body["updates"]["b_version"] == "B500"
+    assert {c["name"]: c for c in body["cases"]}["LOCAL_STATUS"]["b_version"] == "B500"
+    assert "B500" in (proj_root / "case_meta.yaml").read_text(encoding="utf-8")
+    bad_batch = s.put(f"{base}/api/cases/batch", timeout=5,
+                      json={"cases": ["NOPE_CASE"], "b_version": "B300"})
+    assert bad_batch.status_code == 400
+    empty_batch = s.put(f"{base}/api/cases/batch", timeout=5, json={"cases": []})
+    assert empty_batch.status_code == 400
+    # empty b_version clears overrides in batch
+    cleared_batch = s.put(f"{base}/api/cases/batch", timeout=5,
+                          json={"cases": ["LOCAL_STATUS"], "b_version": ""}).json()
+    assert {c["name"]: c for c in cleared_batch["cases"]}["LOCAL_STATUS"]["b_version"] == ""
     assert detail["case"]["preconditions"] == "固件已启动"
     assert detail["case"]["steps_meta"] == ["执行 cur_freq", "校验返回行数"]
     assert detail["case"]["success_criteria"] == ["cur_freq 返回行数大于 0"]

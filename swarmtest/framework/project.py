@@ -204,6 +204,10 @@ class Project:
 
     def update_case_meta(self, case_name: str, updates: dict[str, Any]) -> dict[str, Any]:
         """Persist per-case metadata overrides (e.g. b_version) into case_meta.yaml."""
+        return self.update_case_meta_batch({case_name: updates})[case_name]
+
+    def update_case_meta_batch(self, updates_by_case: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        """Apply per-case metadata overrides for several cases in one file write."""
         p = self.root / "case_meta.yaml"
         data: dict[str, Any]
         if p.is_file():
@@ -222,19 +226,22 @@ class Project:
             cases = {str(k): (v if isinstance(v, dict) else {}) for k, v in raw_cases.items()}
         else:
             cases = {}
-        entry = dict(cases.get(case_name) or {})
-        for key, value in updates.items():
-            if value is None or (isinstance(value, str) and not value.strip()):
-                entry.pop(key, None)
+        out: dict[str, dict[str, Any]] = {}
+        for case_name, updates in updates_by_case.items():
+            entry = dict(cases.get(case_name) or {})
+            for key, value in (updates or {}).items():
+                if value is None or (isinstance(value, str) and not value.strip()):
+                    entry.pop(key, None)
+                else:
+                    entry[key] = value.strip() if isinstance(value, str) else value
+            if entry:
+                cases[case_name] = entry
             else:
-                entry[key] = value.strip() if isinstance(value, str) else value
-        if entry:
-            cases[case_name] = entry
-        else:
-            cases.pop(case_name, None)
+                cases.pop(case_name, None)
+            out[case_name] = entry
         data["cases"] = cases
         p.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
-        return entry
+        return out
 
     def load_cases(self) -> CaseRegistry:
         reg = CaseRegistry()

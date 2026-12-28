@@ -11,6 +11,7 @@ import CaseDetailPage from "./components/CaseDetailPage";
 import ProjectView from "./components/ProjectView";
 import SettingsModal from "./components/SettingsModal";
 import RunDialog from "./components/RunDialog";
+import BatchBVersionDialog from "./components/BatchBVersionDialog";
 
 export default function App() {
   const [health, setHealth] = useState(null);
@@ -41,6 +42,7 @@ export default function App() {
   const [cancelMsg, setCancelMsg] = useState("");
   const [runDialogNames, setRunDialogNames] = useState(null);
   const [starting, setStarting] = useState(false);
+  const [batchBVersionNames, setBatchBVersionNames] = useState(null);
   const kbTimer = useRef(null);
   const [sidebarSections, setSidebarSections] = useState(() => {
     try {
@@ -395,6 +397,7 @@ export default function App() {
             onOpenCase={(name) => { setCaseDetailName(name); setView("runs"); }}
             onExport={exportCases}
             exportBusy={exportBusy}
+            onBatchEdit={(names) => setBatchBVersionNames(names)}
           />
         </div>
           </>
@@ -568,6 +571,15 @@ export default function App() {
         onRunStarted={async (runId) => { await loadRuns(); await openRun(runId); }}
       />
 
+      <BatchBVersionDialog
+        names={batchBVersionNames}
+        cases={cases}
+        onClose={() => setBatchBVersionNames(null)}
+        onSaved={async (updatedCases) => {
+          if (updatedCases && updatedCases.length) setCases(updatedCases);
+          else { try { setCases(await api("/api/cases")); } catch {} }
+        }}
+      />
       <SettingsModal
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
