@@ -2,6 +2,21 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight, ChevronDown, Folder, FolderOpen, FileCode2, Search, CheckSquare, Square, Info } from "lucide-react";
 import { Badge, Btn } from "../ui";
 
+function statusBucket(status) {
+  if (status === "passed") return "passed";
+  if (status) return "failed";
+  return "not_run";
+}
+
+function CaseStatusDot({ status }) {
+  const bucket = statusBucket(status);
+  const cls = bucket === "passed" ? "bg-emerald-500"
+    : bucket === "failed" ? "bg-red-500" : "bg-gray-300";
+  const label = bucket === "passed" ? "运行通过"
+    : bucket === "failed" ? `运行未通过(${status || "failed"})` : "未运行";
+  return <span className={`inline-block h-2 w-2 flex-none rounded-full ${cls}`} title={label} />;
+}
+
 function buildTree(cases) {
   const root = { name: "", path: "", children: new Map(), cases: [] };
   for (const c of cases) {
@@ -36,6 +51,8 @@ function collectCases(node) {
 
 export default function CaseTree({ cases, selected, setSelected, onRunSelected, disabledRun, onOpenCase, onExport, exportBusy, onBatchEdit }) {
   const [query, setQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [versionFilter, setVersionFilter] = useState("all");
   const [expanded, setExpanded] = useState(() => new Set());
   const autoExpanded = useRef(false);
   const tree = useMemo(() => buildTree(cases), [cases]);
@@ -56,11 +73,22 @@ export default function CaseTree({ cases, selected, setSelected, onRunSelected, 
   }, [cases]);
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return cases;
-    return cases.filter(c =>
-      c.name.toLowerCase().includes(q) || (c.title || "").toLowerCase().includes(q)
-      || (c.category || "").toLowerCase().includes(q) || (c.tags || []).some(t => t.toLowerCase().includes(q)));
-  }, [cases, query]);
+    return cases.filter(c => {
+      if (statusFilter !== "all" && statusBucket(c.last_status) !== statusFilter) return false;
+      if (versionFilter !== "all") {
+        const ver = (c.b_version || "").trim();
+        if (versionFilter === "__none__" ? !!ver : ver !== versionFilter) return false;
+      }
+      if (!q) return true;
+      return c.name.toLowerCase().includes(q) || (c.title || "").toLowerCase().includes(q)
+        || (c.category || "").toLowerCase().includes(q) || (c.tags || []).some(t => t.toLowerCase().includes(q));
+    });
+  }, [cases, query, statusFilter, versionFilter]);
+  const versions = useMemo(() => {
+    const set = new Set();
+    for (const c of cases) { const v = (c.b_version || "").trim(); if (v) set.add(v); }
+    return [...set].sort();
+  }, [cases]);
   const view = useMemo(() => buildTree(filtered), [filtered, query]);
 
   function toggle(path) {
@@ -134,6 +162,7 @@ export default function CaseTree({ cases, selected, setSelected, onRunSelected, 
                 style={{ paddingLeft: 8 + (isRoot ? 0 : depth + 1) * 12 }}>
                 <input type="checkbox" checked={selected.has(c.name)} onChange={() => toggleCase(c.name)}
                   className="flex-none cursor-pointer" title="选择用于运行" />
+                <CaseStatusDot status={c.last_status} />
                 <button onClick={() => onOpenCase && onOpenCase(c.name)}
                   className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
                   title="查看用例详情（描述 / 执行过程 / 成功依据）">
@@ -143,6 +172,14 @@ export default function CaseTree({ cases, selected, setSelected, onRunSelected, 
                     <span className="block truncate text-[10px] text-gray-400">{c.title}</span>
                   </span>
                 </button>
+                {c.b_version && (
+                  <span title={`B版本 ${c.b_version}`}
+                    className={String(c.b_version).toUpperCase().includes("B500")
+                      ? "flex-none rounded bg-amber-50 px-1 text-[10px] font-medium text-amber-700"
+                      : "flex-none rounded bg-gray-100 px-1 text-[10px] text-gray-500"}>
+                    {c.b_version}
+                  </span>
+                )}
                 <button onClick={() => onOpenCase && onOpenCase(c.name)} title="用例详情"
                   className="invisible flex-none rounded p-0.5 text-gray-400 hover:text-[var(--accent)] group-hover:visible">
                   <Info size={12} />
@@ -164,6 +201,23 @@ export default function CaseTree({ cases, selected, setSelected, onRunSelected, 
         <input value={query} onChange={e => setQuery(e.target.value)}
           placeholder="搜索用例 / 目录 / 标签"
           className="w-full rounded-md border border-[var(--border)] py-1.5 pl-8 pr-2.5 text-[12px] outline-none focus:border-[var(--accent)]" />
+      </div>
+      <div className="mb-2 flex items-center gap-1">
+        <select value={statusFilter} onChange={e => setStatusFilter(e.target.value)}
+          title="按运行状态筛选"
+          className="min-w-0 flex-1 rounded-md border border-[var(--border)] bg-white px-1.5 py-1 text-[11px] text-gray-600 outline-none focus:border-[var(--accent)]">
+          <option value="all">状态：全部</option>
+          <option value="passed">通过</option>
+          <option value="failed">未通过</option>
+          <option value="not_run">未运行</option>
+        </select>
+        <select value={versionFilter} onChange={e => setVersionFilter(e.target.value)}
+          title="按 B 版本筛选"
+          className="min-w-0 flex-1 rounded-md border border-[var(--border)] bg-white px-1.5 py-1 text-[11px] text-gray-600 outline-none focus:border-[var(--accent)]">
+          <option value="all">版本：全部</option>
+          {versions.map(v => <option key={v} value={v}>{v}</option>)}
+          {versions.length > 0 && <option value="__none__">未设置版本</option>}
+        </select>
       </div>
       <div className="mb-2 flex items-center gap-1.5">
         <Btn className="flex-1 !px-2 !py-1 !text-[12px]" onClick={() => {

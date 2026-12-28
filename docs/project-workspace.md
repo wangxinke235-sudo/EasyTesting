@@ -113,7 +113,10 @@ workspace/projects/<project>/
 - **历史执行**：该用例在 agent run 中的历史结果（状态/耗时/检查点/时间），点击可跳转对应运行详情。
 - 数据接口：`GET /api/cases/<name>?run_limit=N` 返回 `case`（元数据）、`form`（表单行）、
   `knowledge`（相关文档/寄存器）、`recent_runs`（历史执行摘要）；`/api/cases` 列表额外返回
-  `form_id` 与 `timeout`。
+  `form_id`、`timeout`、`b_version`，以及最近一次执行结果 `last_status` / `last_run_id`
+  （当前项目最近运行中该用例的状态；无记录为空=未运行）。
+- 侧栏目录树每条用例显示状态圆点（绿=通过、红=未通过、灰=未运行）与 B 版本角标；
+  搜索框下方可按运行状态（全部/通过/未通过/未运行）和 B 版本筛选。
 - 用例详情元数据来源优先级：用例类属性（`description/preconditions/steps/success_criteria/form_id/b_version`）
   > 项目 `case_meta.yaml` > 表单字段。
 - `b_version` 为用例 B 版本号（如 `B300`、`B500`，当前未定可留空），列表接口

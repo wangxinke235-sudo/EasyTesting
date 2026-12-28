@@ -1043,6 +1043,9 @@ def test_case_detail_endpoint_exposes_metadata_and_runs(web_server, tmp_path: Pa
     assert run["verdict"] == "pass"
     detail2 = s.get(f"{base}/api/cases/LOCAL_STATUS", timeout=5).json()
     assert detail2["recent_runs"], "recent runs missing after execution"
+    listed_after = {c["name"]: c for c in s.get(f"{base}/api/cases", timeout=5).json()}
+    assert listed_after["LOCAL_STATUS"]["last_status"] == "passed"
+    assert listed_after["LOCAL_STATUS"]["last_run_id"] == run_id
     latest = detail2["recent_runs"][0]
     assert latest["run_id"] == run_id
     assert latest["status"] == "passed"
