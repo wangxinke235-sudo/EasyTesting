@@ -840,6 +840,21 @@ class IAutosCaseBase(TestCase):
         )
 
 
+PPU_CFGBUS_RSV_ADDR = 0x7C0F004
+PPU_CFGBUS_RSV_EXPECT = 0x0000FFFF
+
+
+async def ppu_cfgbus_healthy(case: Any, ipu: Any) -> bool:
+    """Check a guaranteed PPU register to detect a hung/zeroed CFGBUS."""
+    reg = await ipu.read_addr(PPU_CFGBUS_RSV_ADDR)
+    ok = reg.u32 == PPU_CFGBUS_RSV_EXPECT
+    case.check_assert(
+        ok,
+        f"PPU CFGBUS 挂死/异常: SC_ECO_RSV1(0x{PPU_CFGBUS_RSV_ADDR:x})="
+        f"0x{reg.u32:x}, expect 0x{PPU_CFGBUS_RSV_EXPECT:x}",
+    )
+    return ok
+
 async def ipu_init(ipu: Any) -> None:
     await ipu.run_command("init 0 8 2")
     await ipu.run_command("init 1")
@@ -1071,5 +1086,5 @@ __all__ = [
     "plat_send_sgi_to_cpu", "plat_send_sgi_to_cpus", "rbos_wake_up_all_core",
     "uefi2linux", "uefi2rbos", "rand_idle", "core_on_offline", "vm_get_files",
     "vm_try_alive", "vm_start", "vm_stop", "vm_send_cmds", "run_high_power",
-    "kill_high_power",
+    "kill_high_power", "ppu_cfgbus_healthy",
 ]

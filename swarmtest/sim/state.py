@@ -20,7 +20,10 @@ DEBUG_COM_CORE_STRIDE = 0x200000
 DIDT_REG_BASE = 0x160D00
 TSENSOR_TOP_ATS_BASE = CPUDIE0_CFGBUS + 0x03D00000       # CPUDIE_TSENSOR_CLUSTER0_S5(0)
 TSENSOR_WRAP_STRIDE = 0x10000
-
+WDOG_BASE = 0x240000
+WDOG_WCS = 0x0
+WDOG_WOR0 = 0x8
+WDOG_WRR = 0x10000
 NUM_CORES = 8           # 1650L_1920_FPGA_defconfig: 8 good cores (0..7)
 NUM_TOTAL_TOP_PPU = 48  # firmware pmcdata.h literal loop bounds
 NUM_TOTAL_TOP_PCU = 48
@@ -160,6 +163,10 @@ class SimState:
         self.amu_type: str = "default"
         self.amu_enabled: bool = True
         self.x2stream_running: bool = False
+        self.wdog_starve: bool = False
+        self.wdog_wcs: int = 0x1
+        self.wdog_wor0: int = 0x00FFFFFF
+        self.wdog_wrr_writes: int = 0
         self.core_suspended: set[int] = set()
         self.secure_mem: dict[int, int] = {}
         self.power_rails: dict[tuple[int, int], int] = {}
@@ -249,6 +256,15 @@ class SimState:
     def _read_word_raw(self, addr: int) -> int:
         if addr == 0x069E7000:
             return 1 if self.pcu_int_latched else 0
+        if WDOG_BASE <= addr < WDOG_BASE + 0x10004:
+            off = addr - WDOG_BASE
+            if off == WDOG_WCS:
+                return self.wdog_wcs
+            if off == WDOG_WOR0:
+                return self.wdog_wor0
+            if off == WDOG_WRR:
+                return 0
+            return 0
         hit = self.ppu_core_for(addr)
         if hit is not None:
             idx, off = hit
@@ -291,6 +307,8 @@ class SimState:
             return core.amu[i]
         if off == R_POLLING_DFX:
             return 0
+        if off == 0xF004:
+            return 0x0000FFFF
         ci = core.cppc_index(off)
         if ci is not None:
             return core.cppc[ci]
@@ -366,6 +384,19 @@ class SimState:
 
     def write_word(self, addr: int, val: int) -> None:
         val &= 0xFFFFFFFF
+        if WDOG_BASE <= addr < WDOG_BASE + 0x10004:
+            off = addr - WDOG_BASE
+            if off == WDOG_WCS:
+                self.wdog_wcs = (self.wdog_wcs & ~0x1) | (val & 0x1)
+                return
+            if off == WDOG_WOR0:
+                self.wdog_wor0 = val
+                return
+            if off == WDOG_WRR:
+                if self.wdog_starve:
+                    self.wdog_wcs = 0x1
+                return
+            return
         hit = self.ppu_core_for(addr)
         if hit is not None:
             idx, off = hit

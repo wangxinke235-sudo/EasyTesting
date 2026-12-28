@@ -33,7 +33,7 @@ TJ_MAX_NAMES = {
 IPU_COMMANDS = {
     "md", "mfill", "init", "pmc_scan", "temp", "cur_freq", "dpm_pwr",
     "pmc_stat", "amu", "thermal", "inj", "dpm", "dfs", "alert", "didt",
-    "ppu", "pcu", "ufs", "wdg_starve", "ecc_inject", "x2stream_test",
+    "ppu", "pcu", "ufs", "wdg_starve", "wdg", "ecc_inject", "x2stream_test",
     "coco_press", "simctl", "int_inj", "int", "pmbus", "avsbus", "dvs",
     "send", "sends", "djmem", "set", "try", "cpu", "power", "float",
 }
@@ -506,6 +506,11 @@ class FirmwareSim:
         w = _width(a[0], 1)
         addr = _hex(a[1])
         length = _hex(a[2]) if len(a) == 3 else 0x20
+        if addr == 0x240000 and self.state.wdog_starve:
+            if self.state.wdog_wcs == 0x1:
+                self.state.wdog_wcs = 0x3
+            elif self.state.wdog_wcs == 0x3:
+                self.state.wdog_wcs = 0x7
         if w not in (1, 2, 4):
             return ["Width must be 1, 2, or 4!", ""]
         out: list[str] = []
@@ -1215,7 +1220,23 @@ class FirmwareSim:
             return [f"old:{old}, desired:{freq}"]
         return []
 
+    def _cmd_wdg(self, a: list[str]) -> list[str]:
+        if not a:
+            return ["usage: wdg starve|resume"]
+        if a[0] == "starve":
+            self.state.wdog_starve = True
+            self.state.wdog_wcs = 0x1
+            return []
+        if a[0] == "resume":
+            self.state.wdog_starve = False
+            self.state.wdog_wcs = 0x1
+            return []
+        if a[0] == "-h" or a[0] == "--help":
+            return ["usage: wdg starve|resume"]
+        return ["usage: wdg starve|resume"]
+
     def _cmd_wdg_starve(self, a: list[str]) -> list[str]:
+        self.state.wdog_starve = True
         return []
 
     def _cmd_ecc_inject(self, a: list[str]) -> list[str]:
