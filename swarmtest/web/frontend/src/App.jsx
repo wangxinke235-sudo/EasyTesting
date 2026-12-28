@@ -44,6 +44,38 @@ export default function App() {
   const [starting, setStarting] = useState(false);
   const [batchBVersionNames, setBatchBVersionNames] = useState(null);
   const kbTimer = useRef(null);
+  const [leftW, setLeftW] = useState(() => {
+    const v = Number(localStorage.getItem("st_left_w") || 0);
+    return v >= 160 ? v : 260;
+  });
+  const [rightW, setRightW] = useState(() => {
+    const v = Number(localStorage.getItem("st_right_w") || 0);
+    return v >= 200 ? v : 360;
+  });
+  const dragRef = useRef(null);
+  const startDrag = useCallback((side) => (e) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = side === "left" ? leftW : rightW;
+    const max = Math.max(240, window.innerWidth - (side === "left" ? rightW + 320 : leftW + 320));
+    dragRef.current = { side, startX, startW, max };
+    const onMove = (ev) => {
+      const d = dragRef.current;
+      if (!d) return;
+      const delta = d.side === "left" ? ev.clientX - d.startX : d.startX - ev.clientX;
+      const next = Math.min(d.max, Math.max(d.side === "left" ? 160 : 200, d.startW + delta));
+      if (d.side === "left") setLeftW(next); else setRightW(next);
+    };
+    const onUp = () => {
+      dragRef.current = null;
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      setLeftW(w => { try { localStorage.setItem("st_left_w", String(w)); } catch {} return w; });
+      setRightW(w => { try { localStorage.setItem("st_right_w", String(w)); } catch {} return w; });
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  }, [leftW, rightW]);
   const [sidebarSections, setSidebarSections] = useState(() => {
     try {
       const saved = JSON.parse(localStorage.getItem("st_sidebar_sections") || "{}");
@@ -288,9 +320,9 @@ export default function App() {
     [runCases, selectedCase]);
 
   return (
-    <div className="grid h-full grid-cols-[260px_1fr_360px] grid-rows-[48px_1fr]">
+    <div className="flex h-full flex-col">
       {/* Top bar */}
-      <header className="col-span-3 flex items-center gap-3 border-b border-[var(--border)] bg-white px-4">
+      <header className="flex h-[48px] flex-none items-center gap-3 border-b border-[var(--border)] bg-white px-4">
         <div className="flex items-center gap-2">
           <div className="flex h-6 w-6 items-center justify-center rounded-md bg-[var(--accent)] text-white">
             <ListChecks size={14} />
@@ -324,8 +356,9 @@ export default function App() {
         </span>
       </header>
 
+      <div className="flex min-h-0 flex-1">
       {/* Left sidebar */}
-      <aside className="flex min-h-0 flex-col overflow-hidden border-r border-[var(--border)] bg-white p-3">
+      <aside style={{ width: leftW }} className="flex min-h-0 flex-none flex-col overflow-hidden border-r border-[var(--border)] bg-white p-3">
         <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mb-2 flex items-center gap-1 rounded-lg bg-gray-100 p-1">
           {[
@@ -427,9 +460,11 @@ export default function App() {
         )}
         </div>
       </aside>
+      <div onMouseDown={startDrag("left")} title="拖拽调整侧栏宽度"
+           className="w-1.5 flex-none cursor-col-resize bg-transparent hover:bg-[var(--accent-soft)]" />
 
       {/* Main canvas */}
-      <main className={`min-h-0 bg-[#fbfafa] p-4 ${view === "kb" || (view === "runs" && caseDetailName) ? "flex flex-col overflow-hidden" : "overflow-y-auto"}`}>
+      <main className={`min-h-0 min-w-0 flex-1 bg-[#fbfafa] p-4 ${view === "kb" || (view === "runs" && caseDetailName) ? "flex flex-col overflow-hidden" : "overflow-y-auto"}`}>
         {view === "platform" ? (
           <PlatformView key={activeProject} onActiveChange={() => loadMeta()} />
         ) : view === "project" ? (
@@ -565,11 +600,15 @@ export default function App() {
       </main>
 
       {/* Right chat panel */}
+      <div onMouseDown={startDrag("right")} title="拖拽调整对话栏宽度"
+           className="w-1.5 flex-none cursor-col-resize bg-transparent hover:bg-[var(--accent-soft)]" />
       <ChatPanel
+        width={rightW}
         llmStatus={llmStatus}
         onOpenSettings={() => setSettingsOpen(true)}
         onRunStarted={async (runId) => { await loadRuns(); await openRun(runId); }}
       />
+      </div>
 
       <BatchBVersionDialog
         names={batchBVersionNames}
