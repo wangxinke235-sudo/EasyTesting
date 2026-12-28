@@ -994,6 +994,8 @@ def test_case_detail_endpoint_exposes_metadata_and_runs(web_server, tmp_path: Pa
     assert detail["form"]["id"] == "LOCAL_STATUS"
     assert detail["form"]["expect"].startswith("【check1】")
     assert detail["case"]["source"]["file"].endswith(".py")
+    assert "LOCAL_STATUS" in detail["case"]["source"]["code"]
+    assert "async def run" in detail["case"]["source"]["code"]
     assert s.get(f"{base}/api/cases/NOPE_CASE", timeout=5).status_code == 404
 
     # run the case, then detail endpoint lists it under recent_runs
