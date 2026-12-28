@@ -92,6 +92,18 @@ class AgentRunner:
             except Exception:  # noqa: BLE001
                 pass
 
+    def _on_edit_audit(self, entry: dict[str, Any]) -> None:
+        """Record every edit attempt (allowed or denied) for prompt-injection review."""
+        action = entry.get("action", "edit")
+        title = ("代码修改已执行" if action == "edit" else "代码修改被拒绝")
+        self.event(
+            "code_edit_audit",
+            f"{title}：{entry.get('path', '')}",
+            f"profile={entry.get('profile', '')} step={entry.get('step_id', '')} "
+            f"reason={entry.get('reason', '')}",
+            entry,
+        )
+
     def _persist_patches(self, result: GuardResult) -> list[str]:
         """Write each unified diff to disk and persist metadata in SQLite."""
         errors: list[str] = []
@@ -196,7 +208,14 @@ class AgentRunner:
             self.config, project=self.project,
             snapshot_dir=self.run_root / "snapshot",
         )
-        lock = acquire_guard_lock(guard.lock_key) if guard.active else None
+        # Runs holding code-edit capability take an exclusive workspace lock;
+        # read-only runs share it so they can run concurrently.
+        edit_capable = (
+            self.profile.allows(Permission.CASE_SCRIPT_EDIT)
+            or self.profile.allows(Permission.FIRMWARE_SOURCE_EDIT)
+        )
+        lock = (acquire_guard_lock(guard.lock_key, exclusive=edit_capable)
+                if guard.active else None)
         guard_started = False
         try:
             llm_meta = None
@@ -211,6 +230,7 @@ class AgentRunner:
                 "faults": self.config.sim.get("faults") or None,
                 "environment": self.environment,
                 "permission_profile": self.profile.to_dict(),
+                "edit_capable": edit_capable,
             }
             if self.project:
                 meta["project"] = self.project
@@ -346,7 +366,9 @@ class AgentRunner:
                 self.profile.allows(Permission.CASE_SCRIPT_EDIT)
                 or self.profile.allows(Permission.FIRMWARE_SOURCE_EDIT)):
             edit_gateway = build_edit_gateway(
-                self.config, profile=self.profile, project=self.project)
+                self.config, profile=self.profile, project=self.project,
+                audit=lambda entry: self._on_edit_audit(entry),
+            )
         tool_loop = bool(self.llm and self.llm.cfg.usable and self.llm.cfg.tool_loop)
         if edit_gateway is not None and edit_gateway.available_scopes() and not tool_loop:
             self.event("edit_skipped", "定位代码修改未启用",

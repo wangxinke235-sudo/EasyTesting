@@ -323,6 +323,11 @@ async def llm_diagnosis(
                 args = json.loads(fn.get("arguments") or "{}")
             except json.JSONDecodeError:
                 args = {}
+            toolkit.edit_step_id = f"step_{step + 1}"
+            toolkit.edit_context = (
+                f"case={result.name} tool={name} "
+                f"args={json.dumps(args if isinstance(args, dict) else {}, ensure_ascii=False)[:160]}"
+            )
             output = await toolkit.call(name, args if isinstance(args, dict) else {})
             max_out = 7000 if name in ("read_case_script", "read_firmware_file") else 800
             output = output[:max_out]

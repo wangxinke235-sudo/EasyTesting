@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import {
-  AlertTriangle, ChevronDown, ChevronRight, Download, FileText,
+  AlertTriangle, Check, ChevronDown, ChevronRight, Download, FileText, Play,
 } from "lucide-react";
 import { downloadApi, api } from "../api";
 import { Badge, Btn } from "../ui";
@@ -34,6 +34,8 @@ export default function PatchPanel({ runId, patches }) {
   const [diffs, setDiffs] = useState({});
   const [errors, setErrors] = useState({});
   const [loading, setLoading] = useState({});
+  const [applying, setApplying] = useState({});
+  const [applied, setApplied] = useState({});
 
   if (!patches || patches.length === 0) return null;
 
@@ -54,6 +56,24 @@ export default function PatchPanel({ runId, patches }) {
       setErrors(prev => ({ ...prev, [id]: e.message || "加载 diff 失败" }));
     } finally {
       setLoading(prev => ({ ...prev, [id]: false }));
+    }
+  }
+
+  async function applyPatch(p) {
+    const id = p.patch_id;
+    if (applying[id]) return;
+    if (!confirm(`确认将补丁 ${id} 应用到工作区？\n应用前会校验文件基线 hash，文件已被修改时会拒绝。`)) return;
+    setApplying(prev => ({ ...prev, [id]: true }));
+    setErrors(prev => ({ ...prev, [id]: "" }));
+    try {
+      const data = await api(`/api/agent/runs/${encodeURIComponent(runId)}/patches/${encodeURIComponent(id)}/apply`, {
+        method: "POST",
+      });
+      setApplied(prev => ({ ...prev, [id]: data }));
+    } catch (e) {
+      setErrors(prev => ({ ...prev, [id]: e.message || "应用补丁失败" }));
+    } finally {
+      setApplying(prev => ({ ...prev, [id]: false }));
     }
   }
 
@@ -95,6 +115,13 @@ export default function PatchPanel({ runId, patches }) {
               <Btn onClick={() => downloadPatch(p)} className="px-2 py-1 text-[11px]">
                 <Download size={12} /> 下载补丁
               </Btn>
+              {!p.applied_at && (
+                <Btn onClick={() => applyPatch(p)} disabled={!!applying[id] || !!p.truncated || files.some(f => f.binary)}
+                  className="px-2 py-1 text-[11px]">
+                  {applied[id] ? <Check size={12} /> : <Play size={12} />}
+                  {applying[id] ? "应用中…" : "应用补丁"}
+                </Btn>
+              )}
             </div>
 
             <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1">
@@ -114,6 +141,14 @@ export default function PatchPanel({ runId, patches }) {
             <div className="mt-1 text-[11px] text-gray-400">
               备份文件：<span className="mono">{backupPath}</span>
             </div>
+
+            {(p.applied_at || applied[id]) && (
+              <div className="mt-1 text-[11px] text-emerald-700">
+                {applied[id]
+                  ? `已应用到工作区：${applied[id].files} 个文件（${(applied[id].applied || []).join(", ")}）`
+                  : `已人工应用到工作区（${p.applied_at}）`}
+              </div>
+            )}
 
             {!p.restored && (
               <div className="mt-2 flex items-start gap-1.5 rounded border border-red-200 bg-red-50 px-2 py-1.5 text-[11px] text-red-700">

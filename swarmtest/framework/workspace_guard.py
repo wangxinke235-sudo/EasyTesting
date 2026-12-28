@@ -9,7 +9,9 @@ HEAD/branch/index changes are reported as vcs violations and never auto-reset.
 """
 from __future__ import annotations
 
+import base64
 import difflib
+import fnmatch
 import hashlib
 import json
 import os
@@ -26,11 +28,55 @@ from .config import PlatformConfig
 
 MAX_SNAPSHOT_FILE_BYTES = 16 * 1024 * 1024
 MAX_DIFF_CHARS = 512_000
-EXCLUDE_PARTS = {"__pycache__", ".git", ".pytest_cache", ".mypy_cache"}
+EXCLUDE_PARTS = {"__pycache__", ".git", ".pytest_cache", ".mypy_cache",
+                 "node_modules", ".venv", "venv"}
+# Large/binary build products and waveforms never belong in a snapshot or patch.
+SNAPSHOT_EXCLUDE_SUFFIXES = {
+    ".bit", ".bin", ".dcp", ".vcd", ".fsdb", ".wdb", ".fst", ".sao",
+    ".o", ".a", ".so", ".dll", ".dylib", ".elf", ".img", ".hex", ".srec",
+    ".pyc", ".pyo", ".class", ".jar", ".war", ".wasm", ".exe",
+    ".zip", ".tar", ".gz", ".bz2", ".xz", ".7z", ".rar",
+    ".png", ".jpg", ".jpeg", ".gif", ".pdf", ".doc", ".docx", ".xlsx",
+    ".mp4", ".avi", ".wav",
+}
 WORKSPACE_PROTECTED = ("cases", "knowledge", "forms", "case_meta.yaml")
 
-_LOCK_REGISTRY: dict[str, threading.Lock] = {}
+_LOCK_REGISTRY: dict[str, "WorkspaceRWLock"] = {}
 _LOCK_REGISTRY_GUARD = threading.Lock()
+
+
+class WorkspaceRWLock:
+    """Per-root-set lock: read-only runs share, edit runs are exclusive."""
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._readers = 0
+        self._writer = False
+        self._waiting_writers = 0
+
+    def acquire(self, *, exclusive: bool = True) -> "WorkspaceRWLock":
+        with self._cond:
+            if exclusive:
+                self._waiting_writers += 1
+                try:
+                    while self._writer or self._readers:
+                        self._cond.wait()
+                finally:
+                    self._waiting_writers -= 1
+                self._writer = True
+            else:
+                while self._writer or self._waiting_writers:
+                    self._cond.wait()
+                self._readers += 1
+        return self
+
+    def release(self) -> None:
+        with self._cond:
+            if self._writer:
+                self._writer = False
+            elif self._readers:
+                self._readers -= 1
+            self._cond.notify_all()
 
 
 def _now() -> str:
@@ -49,13 +95,13 @@ def _sha_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def acquire_guard_lock(key: str) -> threading.Lock | None:
-    """Serialize runs that guard the same roots (project workspace/firmware)."""
+def acquire_guard_lock(key: str, *, exclusive: bool = True) -> WorkspaceRWLock | None:
+    """Acquire a shared (read-only) or exclusive (edit) lock for the root set."""
     if not key:
         return None
     with _LOCK_REGISTRY_GUARD:
-        lock = _LOCK_REGISTRY.setdefault(key, threading.Lock())
-    lock.acquire()
+        lock = _LOCK_REGISTRY.setdefault(key, WorkspaceRWLock())
+    lock.acquire(exclusive=exclusive)
     return lock
 
 
@@ -66,17 +112,73 @@ def _write_json(path: Path, data: dict[str, Any]) -> None:
     tmp.replace(path)
 
 
-def _path_excluded(rel: str, excluded_prefixes: list[str]) -> bool:
+def _gitignore_patterns(root: Path) -> list[str]:
+    p = root / ".gitignore"
+    if not p.is_file():
+        return []
+    try:
+        lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    return [line.strip() for line in lines if line.strip() and not line.strip().startswith("#")]
+
+
+def _gitignored(rel: str, root: Path | None) -> bool:
+    """Minimal .gitignore matcher for copy-mode snapshots (git mode uses git)."""
+    if root is None:
+        return False
+    patterns = _gitignore_patterns(root)
+    if not patterns:
+        return False
+    ignored = False
+    for raw in patterns:
+        negate = raw.startswith("!")
+        pat = raw[1:] if negate else raw
+        dir_only = pat.endswith("/")
+        pat = pat.strip("/")
+        if not pat:
+            continue
+        if dir_only:
+            matched = rel == pat or rel.startswith(pat + "/")
+        elif "/" in pat:
+            matched = fnmatch.fnmatch(rel, pat) or rel == pat or rel.startswith(pat + "/")
+        else:
+            matched = any(fnmatch.fnmatch(part, pat) for part in rel.split("/"))
+        if matched:
+            ignored = not negate
+    return ignored
+
+
+def _path_excluded(rel: str, excluded_prefixes: list[str],
+                   root: Path | None = None) -> bool:
     parts = rel.split("/")
     if any(part in EXCLUDE_PARTS for part in parts):
         return True
-    if rel.endswith(".pyc"):
+    suffix = Path(rel).suffix.lower()
+    if suffix in SNAPSHOT_EXCLUDE_SUFFIXES:
         return True
     for pref in excluded_prefixes:
         pref = str(pref).strip("/")
         if pref and (rel == pref or rel.startswith(pref + "/")):
             return True
+    if _gitignored(rel, root):
+        return True
     return False
+
+
+def _safe_target(root: Path, rel: str) -> Path:
+    """Resolve a restore target and reject traversal or symlink escapes."""
+    root = root.resolve()
+    fp = root / rel
+    resolved = fp.resolve(strict=False)
+    if resolved == root or root not in resolved.parents:
+        raise RuntimeError(f"refusing path outside guard root: {rel}")
+    cur = fp.parent
+    while cur != root and root in cur.parents:
+        if cur.is_symlink():
+            raise RuntimeError(f"refusing symlinked directory: {cur}")
+        cur = cur.parent
+    return resolved
 
 
 def _run_git(root: Path, *args: str, timeout: int = 30) -> subprocess.CompletedProcess:
@@ -414,7 +516,7 @@ class WorkspaceGuard:
 
     def _restore_change(self, area: dict[str, Any], ch: dict[str, Any]) -> None:
         root = Path(area["root"])
-        fp = root / ch["rel"]
+        fp = _safe_target(root, ch["rel"])
         before = ch.get("before")
         if before is None:
             if fp.exists() or fp.is_symlink():
@@ -437,13 +539,25 @@ class WorkspaceGuard:
             files: list[dict[str, Any]] = []
             diffs: list[str] = []
             for ch in chs:
-                files.append({
+                before = ch.get("before")
+                after = ch.get("after")
+                entry: dict[str, Any] = {
                     "root": ch["root"],
                     "path": ch["rel"],
                     "action": ch["action"],
                     "display": ch["display"],
                     "binary": bool(ch["binary"]),
-                })
+                    "before_exists": before is not None,
+                    "before_sha256": _sha(before) if before is not None else None,
+                    "after_exists": after is not None,
+                }
+                # Store the exact post-edit content (reviewed patch apply needs it,
+                # since unified text diffs are lossy for files without newlines and
+                # apply must be hash-checked). Large binaries are never patched.
+                if after is not None and not ch["binary"] and len(after) <= MAX_SNAPSHOT_FILE_BYTES:
+                    entry["after_sha256"] = _sha(after)
+                    entry["after_content_b64"] = base64.b64encode(after).decode("ascii")
+                files.append(entry)
                 diffs.append(ch.get("diff") or "")
             diff_text = "".join(diffs)
             truncated = False
@@ -470,16 +584,30 @@ class WorkspaceGuard:
         out: dict[str, Path] = {}
         for pref in prefixes:
             p = root / pref
-            if p.is_file():
+            if p.is_file() and not p.is_symlink():
                 rel = p.relative_to(root).as_posix()
-                if not _path_excluded(rel, excluded):
-                    out[rel] = p
-            elif p.is_dir():
+                if not _path_excluded(rel, excluded, root):
+                    try:
+                        if p.stat().st_size <= MAX_SNAPSHOT_FILE_BYTES:
+                            out[rel] = p
+                    except OSError:
+                        pass
+            elif p.is_dir() and not p.is_symlink():
                 for fp in sorted(p.rglob("*")):
                     if not fp.is_file() or fp.is_symlink():
                         continue
+                    # Reject files reached through a symlinked directory.
                     rel = fp.relative_to(root).as_posix()
-                    if _path_excluded(rel, excluded):
+                    if any((root / part).is_symlink()
+                           for part in [Path(*Path(rel).parts[:i])
+                                        for i in range(1, len(Path(rel).parts))]):
+                        continue
+                    if _path_excluded(rel, excluded, root):
+                        continue
+                    try:
+                        if fp.stat().st_size > MAX_SNAPSHOT_FILE_BYTES:
+                            continue
+                    except OSError:
                         continue
                     out[rel] = fp
         return out
@@ -550,7 +678,7 @@ class WorkspaceGuard:
         if not head:
             raw = _git_bytes(root, "ls-files", "-z")
             paths.update(_split_z(raw))
-        return {p for p in paths if p and not _path_excluded(p, excluded)}
+        return {p for p in paths if p and not _path_excluded(p, excluded, root)}
 
     def _capture_git(self, area: dict[str, Any]) -> None:
         root = Path(area["root"])

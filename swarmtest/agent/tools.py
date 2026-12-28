@@ -187,6 +187,9 @@ class AgentToolkit:
         self.target: TargetMachine | None = None
         self.probe_log: list[dict[str, Any]] = []
         self.edit_log: list[dict[str, Any]] = []
+        # Populated per LLM tool step so edit audits record the triggering context.
+        self.edit_step_id: str = ""
+        self.edit_context: str = ""
 
     async def connect(self, target_name: str = "ipu") -> TargetMachine:
         tm = await self.ctx.target(target_name)
@@ -291,6 +294,7 @@ class AgentToolkit:
         try:
             record = gw.apply_edit(
                 scope, args.get("path"), args.get("old_text", ""), args.get("new_text", ""),
+                step_id=self.edit_step_id, context=self.edit_context,
             )
         except PermissionDenied as exc:
             return self._edit_error(tool, exc, permission_denied=True)

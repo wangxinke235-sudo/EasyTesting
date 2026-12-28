@@ -115,7 +115,9 @@ class AgentStore:
                 truncated INTEGER NOT NULL DEFAULT 0,
                 restored INTEGER NOT NULL DEFAULT 1,
                 restore_error TEXT NOT NULL DEFAULT '',
-                patch_file TEXT NOT NULL DEFAULT ''
+                patch_file TEXT NOT NULL DEFAULT '',
+                applied_at TEXT NOT NULL DEFAULT '',
+                applied_by TEXT NOT NULL DEFAULT ''
             );
             CREATE INDEX IF NOT EXISTS idx_agent_patches_run ON agent_patches(run_id, created_at);
             CREATE TABLE IF NOT EXISTS chat_conversations (
@@ -143,6 +145,11 @@ class AgentStore:
         cols = {row[1] for row in self._execute("PRAGMA table_info(agent_cases)")}
         if "logs" not in cols:
             self._execute("ALTER TABLE agent_cases ADD COLUMN logs TEXT")
+        patch_cols = {row[1] for row in self._execute("PRAGMA table_info(agent_patches)")}
+        if "applied_at" not in patch_cols:
+            self._execute("ALTER TABLE agent_patches ADD COLUMN applied_at TEXT NOT NULL DEFAULT ''")
+        if "applied_by" not in patch_cols:
+            self._execute("ALTER TABLE agent_patches ADD COLUMN applied_by TEXT NOT NULL DEFAULT ''")
         chat_cols = {row[1] for row in self._execute("PRAGMA table_info(chat_messages)")}
         if "topic" not in chat_cols:
             self._execute("ALTER TABLE chat_messages ADD COLUMN topic TEXT DEFAULT ''")
@@ -269,7 +276,8 @@ class AgentStore:
     def get_patches(self, run_id: str) -> list[dict[str, Any]]:
         rows = self._execute(
             "SELECT patch_id, run_id, case_name, kind, created_at, files, binary_files, "
-            "additions, deletions, file_count, truncated, restored, restore_error, patch_file "
+            "additions, deletions, file_count, truncated, restored, restore_error, patch_file, "
+            "applied_at, applied_by "
             "FROM agent_patches WHERE run_id=? ORDER BY created_at, patch_id",
             (run_id,),
         ).fetchall()
@@ -278,11 +286,20 @@ class AgentStore:
     def get_patch(self, run_id: str, patch_id: str) -> dict[str, Any] | None:
         row = self._execute(
             "SELECT patch_id, run_id, case_name, kind, created_at, files, binary_files, "
-            "additions, deletions, file_count, truncated, restored, restore_error, patch_file "
+            "additions, deletions, file_count, truncated, restored, restore_error, patch_file, "
+            "applied_at, applied_by "
             "FROM agent_patches WHERE run_id=? AND patch_id=?",
             (run_id, patch_id),
         ).fetchone()
         return self._patch_row(row) if row is not None else None
+
+    def mark_patch_applied(self, run_id: str, patch_id: str, *, applied_by: str = "") -> None:
+        with self._lock, self._conn:
+            self._execute(
+                "UPDATE agent_patches SET applied_at=?, applied_by=? "
+                "WHERE run_id=? AND patch_id=?",
+                (_now(), applied_by or "", run_id, patch_id),
+            )
 
     # ---- events ---------------------------------------------------------
     def add_event(self, run_id: str, seq: int, kind: str, title: str,

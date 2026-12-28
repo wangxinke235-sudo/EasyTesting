@@ -3,6 +3,11 @@ import { Cpu, Save, FolderCog } from "lucide-react";
 import { api } from "../api";
 import { Badge, Btn, Panel, SectionTitle } from "../ui";
 
+const commaList = (v) => (Array.isArray(v) ? v.join(", ") : (v || ""));
+const splitList = (v) => (typeof v === "string"
+  ? v.split(/[,，]/).map(s => s.trim()).filter(Boolean)
+  : (Array.isArray(v) ? v : []));
+
 const EMPTY = {
   firmware: {
     repo_dir: "", defconfig: "", product: "", artifact_name: "",
@@ -10,7 +15,11 @@ const EMPTY = {
     remote_dir: "", remote_name: "", load_command: "", verify_command: "",
     load_timeout: 120, verify_expect: "",
   },
-  run_policy: { timeout_s: 0, retries: 0, auto_diagnose: true, allow_diagnose_edits: false, tags: [] },
+  run_policy: {
+    timeout_s: 0, retries: 0, auto_diagnose: true, allow_diagnose_edits: false,
+    firmware_edit_allow: "", firmware_edit_deny: "", high_risk_edits: false,
+    edit_max_lines: 40, edit_max_files: 4, tags: [],
+  },
 };
 
 export default function ProjectView() {
@@ -27,7 +36,9 @@ export default function ProjectView() {
         firmware: { ...EMPTY.firmware, ...(res.firmware || {}) },
         run_policy: {
           ...EMPTY.run_policy, ...(res.run_policy || {}),
-          tags: Array.isArray(res.run_policy?.tags) ? res.run_policy.tags.join(", ") : "",
+          firmware_edit_allow: commaList(res.run_policy?.firmware_edit_allow),
+          firmware_edit_deny: commaList(res.run_policy?.firmware_edit_deny),
+          tags: commaList(res.run_policy?.tags),
         },
       });
     } catch (e) { setMsg("加载失败：" + e.message); }
@@ -54,9 +65,12 @@ export default function ProjectView() {
           retries: Number(form.run_policy.retries || 0),
           auto_diagnose: !!form.run_policy.auto_diagnose,
           allow_diagnose_edits: !!form.run_policy.allow_diagnose_edits,
-          tags: typeof form.run_policy.tags === "string"
-            ? form.run_policy.tags.split(/[,，]/).map(s => s.trim()).filter(Boolean)
-            : (form.run_policy.tags || []),
+          firmware_edit_allow: splitList(form.run_policy.firmware_edit_allow),
+          firmware_edit_deny: splitList(form.run_policy.firmware_edit_deny),
+          high_risk_edits: !!form.run_policy.high_risk_edits,
+          edit_max_lines: Number(form.run_policy.edit_max_lines || 0),
+          edit_max_files: Number(form.run_policy.edit_max_files || 0),
+          tags: splitList(form.run_policy.tags),
         },
       };
       const res = await api("/api/project/settings", {
@@ -68,7 +82,9 @@ export default function ProjectView() {
         firmware: { ...EMPTY.firmware, ...(res.firmware || {}) },
         run_policy: {
           ...EMPTY.run_policy, ...(res.run_policy || {}),
-          tags: Array.isArray(res.run_policy?.tags) ? res.run_policy.tags.join(", ") : "",
+          firmware_edit_allow: commaList(res.run_policy?.firmware_edit_allow),
+          firmware_edit_deny: commaList(res.run_policy?.firmware_edit_deny),
+          tags: commaList(res.run_policy?.tags),
         },
       });
       setMsg("已保存到项目配置");
@@ -165,6 +181,37 @@ export default function ProjectView() {
                   onChange={e => setPolicy("tags", e.target.value)}
                   placeholder="smoke, regression"
                   className="mono w-full rounded-md border border-[var(--border)] px-2.5 py-1.5 text-[12px] outline-none focus:border-[var(--accent)]" />
+              </label>
+              <label className="col-span-3 block">
+                <span className="mb-1 block text-[12px] text-gray-500">固件可编辑白名单（路径/前缀，逗号分隔，留空=除保护文件外全部允许）</span>
+                <input value={form.run_policy.firmware_edit_allow ?? ""}
+                  onChange={e => setPolicy("firmware_edit_allow", e.target.value)}
+                  placeholder="src/driver, include"
+                  className="mono w-full rounded-md border border-[var(--border)] px-2.5 py-1.5 text-[12px] outline-none focus:border-[var(--accent)]" />
+              </label>
+              <label className="col-span-3 block">
+                <span className="mb-1 block text-[12px] text-gray-500">固件禁止编辑黑名单（逗号分隔）</span>
+                <input value={form.run_policy.firmware_edit_deny ?? ""}
+                  onChange={e => setPolicy("firmware_edit_deny", e.target.value)}
+                  placeholder="src/driver/pll.c"
+                  className="mono w-full rounded-md border border-[var(--border)] px-2.5 py-1.5 text-[12px] outline-none focus:border-[var(--accent)]" />
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-[12px] text-gray-500">单次运行最多改动行数</span>
+                <input type="number" min="0" value={form.run_policy.edit_max_lines ?? 0}
+                  onChange={e => setPolicy("edit_max_lines", Number(e.target.value))}
+                  className="mono w-full rounded-md border border-[var(--border)] px-2.5 py-1.5 text-[12px] outline-none" />
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-[12px] text-gray-500">单次运行最多改动文件数</span>
+                <input type="number" min="0" value={form.run_policy.edit_max_files ?? 0}
+                  onChange={e => setPolicy("edit_max_files", Number(e.target.value))}
+                  className="mono w-full rounded-md border border-[var(--border)] px-2.5 py-1.5 text-[12px] outline-none" />
+              </label>
+              <label className="flex items-end gap-2 pb-1.5 text-[13px]">
+                <input type="checkbox" checked={!!form.run_policy.high_risk_edits}
+                  onChange={e => setPolicy("high_risk_edits", e.target.checked)} />
+                允许高风险修改（核心驱动路径 / 大 diff）
               </label>
             </div>
             <p className="mt-2 text-[11px] text-gray-400">

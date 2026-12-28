@@ -49,6 +49,7 @@ export default function KnowledgeView() {
   const [summary, setSummary] = useState(null);
   const [current, setCurrent] = useState(null);
   const [content, setContent] = useState("");
+  const [version, setVersion] = useState("");
   const [dirty, setDirty] = useState(false);
   const [expanded, setExpanded] = useState(() => new Set(["", "docs"]));
   const [selectedDir, setSelectedDir] = useState("");
@@ -68,7 +69,7 @@ export default function KnowledgeView() {
 
   useEffect(() => { loadFiles(); }, []);
   useEffect(() => {
-    setCurrent(null); setContent(""); setDirty(false); setSelectedDir(""); setExpanded(new Set(["", "docs"]));
+    setCurrent(null); setContent(""); setVersion(""); setDirty(false); setSelectedDir(""); setExpanded(new Set(["", "docs"]));
     loadFiles(null, scope);
   }, [scope]);
 
@@ -87,6 +88,7 @@ export default function KnowledgeView() {
       const res = await api(`/api/knowledge/file?path=${encodeURIComponent(path)}&scope=${encodeURIComponent(scope)}`);
       setCurrent(path);
       setContent(res.content || "");
+      setVersion(res.version || "");
       setDirty(false);
       const parts = path.split("/");
       if (parts.length > 1) {
@@ -103,11 +105,12 @@ export default function KnowledgeView() {
   async function save() {
     if (!current) return;
     try {
-      await api("/api/knowledge/file", {
+      const saved = await api("/api/knowledge/file", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: current, content, scope }),
+        body: JSON.stringify({ path: current, content, scope, version }),
       });
       setDirty(false);
+      setVersion(saved.version || "");
       await loadFiles(current);
     } catch (e) { alert("保存失败：" + e.message); }
   }

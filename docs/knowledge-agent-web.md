@@ -64,6 +64,9 @@ uv run swarmtest agent show [RUN_ID]
    并恢复到运行前现场。运行前已有的固件工作区改动会保留；Agent 不会执行 `git add/commit/push`，
    若检测到 `HEAD`/分支/暂存区变化只告警（`vcs_violation`），不会自动回退。
    时间线会记录 `guard_snapshot`、`patch_captured`、`restore_done`、`restore_error` 等事件。
+   并发防护：持有改码能力的运行对同一根路径集合取独占工作区锁（`WorkspaceRWLock`），纯只读诊断共享锁
+   可并发；快照按扩展名/体积黑名单（`.bit/.vcd/.dcp/.bin/.o` 等大产物）与 `.gitignore` 语义过滤，
+   并逐级拒绝符号链接目录，还原目标用 `resolve` 校验必须在根路径内。
 
 AI 接入点（`agent/llm.py` 为统一 OpenAI 兼容客户端）：
 
@@ -79,11 +82,25 @@ AI 接入点（`agent/llm.py` 为统一 OpenAI 兼容客户端）：
 
 - 仅手动运行（operator）在开关打开时提升为 `operator_edit` 权限档案；对话触发的运行始终使用 `chat`
   档案，即使项目开关打开也没有代码编辑工具；
-- 编辑经由受控网关（`agent/edit_gateway.py`）执行：仅允许项目 `cases/*.py` 与固件源码目录；禁止知识库、
-  `cases/` 之外的项目文件、固件 `build/out/artifacts`、隐藏目录/符号链接、二进制或超大文件；仅支持
-  精确单次文本替换；不提供任何 git/shell 命令；
+- 权限档案在运行启动时一次性解析并绑定作用域（`PermissionScope`：`project_id`、固件白名单/黑名单、
+  `high_risk_edits`），运行中不可变；只有 `operator_edit` 允许持有代码编辑权限（构造期强制校验），
+  对话 / 日志 / 知识库文本无法在运行中请求提权或切换 profile；
+- 编辑经由受控网关（`agent/edit_gateway.py`）执行：仅允许当前项目 `cases/*.py` 与固件源码；禁止
+  `base_cases/`/`core/` 等共享目录、知识库、`cases/` 之外的项目文件、固件 `build/out/artifacts`、
+  构建脚本与约束文件（Makefile/CMakeLists.txt/*.xdc/*.sdc/*.ld/*.dts）、隐藏目录/符号链接（用
+  `realpath`/`resolve` 逐级校验，拦截软链接逃逸）、二进制或超大文件；固件可按项目配置
+  `run_policy.firmware_edit_allow` / `firmware_edit_deny` 白名单/黑名单约束；仅支持精确单次文本替换；
+  不提供任何 git/shell 命令；
+- Diff Budget：`run_policy.edit_max_lines` / `edit_max_files` 限制单次运行改动行数与文件数；
+  高风险路径（`src/driver/`、`src/core/` 等）或大 diff 在 `run_policy.high_risk_edits=false` 时直接拒绝；
+- 写入前做语法预检（`.py` 用 `ast.parse`，`.yaml/.yml` 用 `yaml.safe_load`，`.json` 用 `json.loads`），
+  报错直接拒绝写入并把原因返回给 Agent；
+- 每次允许/拒绝的修改都写审计日志（`code_edit_audit` 事件：profile、Step ID、触发上下文、原因）；
 - 修改仅用于验证定位思路：本次运行结束后由现场保护自动还原，改动生成 `.patch` 备份并展示在 Web 页面，
   不会自动提交到 git；时间线记录 `code_edit` / `code_edit_summary`；
+- Web“代码修改备份”面板提供“应用补丁”按钮：人工 Review 后调用
+  `POST /api/agent/runs/<run_id>/patches/<patch_id>/apply`，后端按补丁记录的基线 sha256 校验当前文件
+  与所属项目，文件已被改动或跨项目时拒绝（409），校验通过才原子写入并记录 `applied_at`；
 - 未配置可用 LLM 或未开启工具循环时，即使开关打开也不会出现编辑工具，并记录 `edit_skipped` 事件。
 
 配置 `base_url / model / api_key` 有两种方式：
@@ -123,7 +140,9 @@ curl -s -X POST http://127.0.0.1:8080/api/settings/llm -H 'Content-Type: applica
 `<data_dir>/runs/<run_id>/patches/`。
 
 权限边界：对话指令只能读取知识库，不能修改知识库、修改用例脚本/固件代码或执行 git 提交；
-知识库写操作仅由“知识库预览”页面的人工编辑接口触发。对话与手动运行触发的运行都会记录权限
+知识库写操作仅由“知识库预览”页面的人工编辑接口触发；写接口使用乐观锁（基于 sha256 的 `version`，
+   旧客户端 mtime 兼容），读取时返回 `version`，保存/上传时携带 `version`，文件已被他人修改则返回 409
+   冲突，避免多人沉淀 `known_issues` 时相互覆盖。对话与手动运行触发的运行都会记录权限
 profile 到 `agent_runs.meta.permission_profile`（`{id, permissions}`），被拒绝的对话工具调用会记入
 `tool_calls` 并标记 `permission_denied`。
 

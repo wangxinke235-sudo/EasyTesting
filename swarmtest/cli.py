@@ -377,9 +377,20 @@ async def _agent_run(args: argparse.Namespace) -> int:
             knowledge_dir = kd if kd.is_dir() else None
         except FileNotFoundError:
             knowledge_dir = None
+    policy = cfg.run_policy or {}
+    resolved_project = ""
+    try:
+        from .framework.project import active_project_name
+        resolved_project = active_project_name()
+    except FileNotFoundError:
+        pass
     profile = resolve_run_profile(
         OPERATOR_PROFILE,
-        allow_diagnose_edits=bool((cfg.run_policy or {}).get("allow_diagnose_edits", False)),
+        allow_diagnose_edits=bool(policy.get("allow_diagnose_edits", False)),
+        project_id=resolved_project,
+        firmware_allow=tuple(policy.get("firmware_edit_allow") or ()),
+        firmware_deny=tuple(policy.get("firmware_edit_deny") or ()),
+        high_risk_edits=bool(policy.get("high_risk_edits", False)),
     )
     runner = make_agent_runner(cfg, store=store, run_id=run_id,
                                knowledge_dir=knowledge_dir,

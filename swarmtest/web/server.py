@@ -111,6 +111,16 @@ def total_is_sim(cfg: PlatformConfig) -> bool:
     return bool((cfg.sim or {}).get("autostart"))
 
 
+class KnowledgeConflict(ValueError):
+    """Raised when a knowledge file was changed after the client read it."""
+
+
+def _content_sha256(data: bytes) -> str:
+    """Stable content version used for optimistic concurrency checks."""
+    import hashlib
+    return hashlib.sha256(data).hexdigest()
+
+
 class AgentService:
     """Owns the agent database and active background runs."""
 
@@ -376,6 +386,43 @@ class AgentService:
     def list_patches(self, run_id: str) -> list[dict[str, Any]]:
         return self.store.get_patches(run_id)
 
+    def apply_patch(self, run_id: str, patch_id: str, *, actor: str = "") -> dict[str, Any]:
+        """Apply a reviewed run patch to the active project workspace/firmware.
+
+        The patch was captured after automatic restore, so file contents must
+        still match the recorded baseline hash; otherwise the apply conflicts.
+        Only patch files belonging to the active project are accepted.
+        """
+        from ..agent.edit_gateway import PatchApplyError, apply_reviewed_patch
+        from ..framework.project import load_project
+        run = self.store.get_run(run_id)
+        meta = self.store.get_patch(run_id, patch_id)
+        if run is None or meta is None:
+            raise PatchApplyError("patch not found", status_code=404)
+        active_project = self.project_name()
+        run_project = self._run_project(run)
+        if active_project and run_project and run_project != active_project:
+            raise PatchApplyError(
+                f"patch belongs to project {run_project!r}, active project is {active_project!r}",
+                status_code=409)
+        try:
+            project = load_project(active_project or None)
+            workspace_root = project.root.resolve()
+        except FileNotFoundError:
+            workspace_root = None
+        firmware_root = None
+        try:
+            from ..framework.firmware import FirmwareWorkflow
+            wf = FirmwareWorkflow(self.config.firmware)
+            if wf.repo_dir.is_dir():
+                firmware_root = wf.repo_dir
+        except Exception:  # noqa: BLE001
+            firmware_root = None
+        result = apply_reviewed_patch(
+            patch=meta, workspace_root=workspace_root, firmware_root=firmware_root)
+        self.store.mark_patch_applied(run_id, patch_id, applied_by=actor)
+        return result
+
     def _patch_file_path(self, run_id: str, patch_file: str) -> Path | None:
         name = str(patch_file or "")
         if not name or Path(name).name != name or "/" in name or "\\" in name or ".." in name:
@@ -636,9 +683,11 @@ class AgentService:
                 continue
             rel = p.relative_to(root).as_posix()
             st = p.stat()
+            data = p.read_bytes()
             out.append({
                 "path": rel, "name": p.name, "size": st.st_size,
                 "modified": int(st.st_mtime),
+                "version": _content_sha256(data),
                 "group": "docs" if rel.startswith("docs/") else "config",
             })
         return out
@@ -706,8 +755,47 @@ class AgentService:
             return None
         return p.read_text(encoding="utf-8", errors="replace")
 
+    def knowledge_version(self, rel: str, scope: str | None = None) -> str | None:
+        """Current sha256 content version of a knowledge file (None if missing)."""
+        p = self.knowledge_path(rel, scope)
+        if p is None:
+            return None
+        return _content_sha256(p.read_bytes())
+
+    @staticmethod
+    def _check_expected_version(target: Path, expected_version: str | None) -> None:
+        """Optimistic lock: reject a write when the file changed since it was read.
+
+        ``expected_version`` may be a sha256 (preferred) or a file mtime string
+        from an older client; both are accepted for compatibility. A missing
+        file expects ``""``/``"missing"`` or None (legacy create). When the
+        caller omits it, the write proceeds only for a new file; overwriting an
+        existing file requires the version.
+        """
+        exists = target.is_file()
+        if expected_version is None:
+            if exists:
+                raise KnowledgeConflict(
+                    "文件已被他人修改或已存在，请刷新后重试（缺少 version 乐观锁校验）")
+            return
+        expected = str(expected_version).strip()
+        if not exists:
+            if expected not in ("", "missing", "absent"):
+                raise KnowledgeConflict("文件已被删除，请刷新后重试")
+            return
+        current_sha = _content_sha256(target.read_bytes())
+        if expected in ("", "missing", "absent"):
+            raise KnowledgeConflict("文件已存在，请刷新后重试")
+        if expected == current_sha:
+            return
+        # Backward compatibility: old clients sent mtime as an integer string.
+        if expected.isdigit() and int(target.stat().st_mtime) == int(expected):
+            return
+        raise KnowledgeConflict("文件已被他人修改，请刷新后重试")
+
     def knowledge_write(self, rel: str, content: str, scope: str | None = None, *,
-                        actor: PermissionProfile) -> Path:
+                        actor: PermissionProfile,
+                        expected_version: str | None = None) -> Path:
         actor.require(Permission.KNOWLEDGE_WRITE, "knowledge_write")
         root = self.knowledge_root(scope).resolve()
         root.mkdir(parents=True, exist_ok=True)
@@ -716,12 +804,14 @@ class AgentService:
             target.relative_to(root)
         except ValueError as exc:
             raise ValueError("invalid knowledge path") from exc
+        self._check_expected_version(target, expected_version)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
         return target
 
     def knowledge_upload(self, rel: str, data: bytes, scope: str | None = None, *,
-                         actor: PermissionProfile) -> Path:
+                         actor: PermissionProfile,
+                         expected_version: str | None = None) -> Path:
         actor.require(Permission.KNOWLEDGE_WRITE, "knowledge_upload")
         root = self.knowledge_root(scope).resolve()
         root.mkdir(parents=True, exist_ok=True)
@@ -730,16 +820,20 @@ class AgentService:
             target.relative_to(root)
         except ValueError as exc:
             raise ValueError("invalid knowledge path") from exc
+        self._check_expected_version(target, expected_version)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
         return target
 
     def knowledge_delete(self, rel: str, scope: str | None = None, *,
-                         actor: PermissionProfile) -> bool:
+                         actor: PermissionProfile,
+                         expected_version: str | None = None) -> bool:
         actor.require(Permission.KNOWLEDGE_WRITE, "knowledge_delete")
         p = self.knowledge_path(rel, scope)
         if p is None:
             return False
+        if expected_version is not None:
+            self._check_expected_version(p, expected_version)
         p.unlink()
         return True
 
@@ -788,9 +882,14 @@ class AgentService:
         if faults:
             cfg.sim = dict(cfg.sim or {})
             cfg.sim["faults"] = faults
+        policy = cfg.run_policy or {}
         resolved_profile = resolve_run_profile(
             requested_profile,
-            allow_diagnose_edits=bool((cfg.run_policy or {}).get("allow_diagnose_edits", False)),
+            allow_diagnose_edits=bool(policy.get("allow_diagnose_edits", False)),
+            project_id=project_name or "",
+            firmware_allow=tuple(policy.get("firmware_edit_allow") or ()),
+            firmware_deny=tuple(policy.get("firmware_edit_deny") or ()),
+            high_risk_edits=bool(policy.get("high_risk_edits", False)),
         )
         runner = make_agent_runner(cfg, store=self.store, run_id=run_id,
                                    knowledge_dir=self.knowledge_dir,
@@ -1273,7 +1372,9 @@ def _make_handler(service: AgentService):
                 if content is None:
                     self._send_json({"error": "file not found"}, 404)
                     return
-                self._send_json({"path": rel, "content": content})
+                version = service.knowledge_version(rel, scope) or ""
+                self._send_json({"path": rel, "content": content, "version": version,
+                                 "scope": scope})
                 return
             if path == "/api/knowledge/download":
                 rel = (qs.get("path") or [""])[0]
@@ -1466,6 +1567,21 @@ def _make_handler(service: AgentService):
                     return
                 self._send_json(res, 202)
                 return
+            if path.startswith("/api/agent/runs/") and "/patches/" in path and path.endswith("/apply"):
+                rest = path[len("/api/agent/runs/"):-len("/apply")]
+                run_id, _, tail = rest.partition("/patches/")
+                run_id, patch_id = unquote(run_id), unquote(tail)
+                if not run_id or not patch_id:
+                    self._send_json({"error": "not found"}, 404)
+                    return
+                from ..agent.edit_gateway import PatchApplyError
+                try:
+                    result = service.apply_patch(run_id, patch_id, actor=self._client_id() or "")
+                except PatchApplyError as exc:
+                    self._send_json({"error": str(exc)}, exc.status_code)
+                    return
+                self._send_json({"ok": True, **result})
+                return
             if path.startswith("/api/agent/runs/") and path.endswith("/cancel"):
                 run_id = path[len("/api/agent/runs/"):-len("/cancel")]
                 ok = service.cancel_run(run_id)
@@ -1506,11 +1622,16 @@ def _make_handler(service: AgentService):
                     return
                 try:
                     service.knowledge_write(rel, str(body.get("content", "")), scope,
-                                            actor=KNOWLEDGE_EDITOR_PROFILE)
+                                            actor=KNOWLEDGE_EDITOR_PROFILE,
+                                            expected_version=body.get("version"))
+                except KnowledgeConflict as exc:
+                    self._send_json({"error": str(exc), "conflict": True}, 409)
+                    return
                 except ValueError as exc:
                     self._send_json({"error": str(exc)}, 400)
                     return
-                self._send_json({"ok": True, "path": rel})
+                self._send_json({"ok": True, "path": rel,
+                                 "version": service.knowledge_version(rel, scope) or ""})
                 return
             if path == "/api/knowledge/upload":
                 length = int(self.headers.get("Content-Length") or 0)
@@ -1532,18 +1653,25 @@ def _make_handler(service: AgentService):
                     self._send_json({"error": "missing path"}, 400)
                     return
                 scope = str(qs_get(self.path, "scope") or "") or None
+                version = qs_get(self.path, "version")
                 try:
-                    service.knowledge_upload(rel, data, scope, actor=KNOWLEDGE_EDITOR_PROFILE)
+                    service.knowledge_upload(rel, data, scope, actor=KNOWLEDGE_EDITOR_PROFILE,
+                                             expected_version=version)
+                except KnowledgeConflict as exc:
+                    self._send_json({"error": str(exc), "conflict": True}, 409)
+                    return
                 except ValueError as exc:
                     self._send_json({"error": str(exc)}, 400)
                     return
-                self._send_json({"ok": True, "path": rel, "size": len(data)})
+                self._send_json({"ok": True, "path": rel, "size": len(data),
+                                 "version": service.knowledge_version(rel, scope) or ""})
                 return
             if path == "/api/knowledge/delete":
                 body = self._read_body()
                 rel = str(body.get("path", "")).strip()
                 ok = (service.knowledge_delete(rel, body.get("scope"),
-                                               actor=KNOWLEDGE_EDITOR_PROFILE)
+                                               actor=KNOWLEDGE_EDITOR_PROFILE,
+                                               expected_version=body.get("version"))
                       if rel else False)
                 self._send_json({"deleted": ok}, 200 if ok else 404)
                 return
