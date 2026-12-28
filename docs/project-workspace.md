@@ -108,6 +108,8 @@ workspace/projects/<project>/
 - **执行过程**：用例步骤（来自 `case_meta.yaml` 或表单 `steps`）与判定成功依据（检查点规则）。
 - **成功判定依据**：`case_meta.yaml` 的 `success_criteria` 或表单 `expect`，并附引擎通过条件
   （全部检查点 PASS、无异常逃逸、未超时）。
+- **执行代码**：展示该用例定义所在 Python 源文件内容（`case.source.code`，接口返回），
+  标题右侧标注相对路径与类起始行号。
 - **历史执行**：该用例在 agent run 中的历史结果（状态/耗时/检查点/时间），点击可跳转对应运行详情。
 - 数据接口：`GET /api/cases/<name>?run_limit=N` 返回 `case`（元数据）、`form`（表单行）、
   `knowledge`（相关文档/寄存器）、`recent_runs`（历史执行摘要）；`/api/cases` 列表额外返回

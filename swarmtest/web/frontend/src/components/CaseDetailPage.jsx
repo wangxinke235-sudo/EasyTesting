@@ -95,6 +95,7 @@ export default function CaseDetailPage({ caseName, onBack, onOpenRun, onRunCase 
     ["overview", "用例说明"],
     ["procedure", "执行过程"],
     ["criteria", "成功判定依据"],
+    ["code", "执行代码"],
     ["runs", `历史执行 (${recent.length})`],
   ];
 
@@ -284,6 +285,23 @@ export default function CaseDetailPage({ caseName, onBack, onOpenRun, onRunCase 
                 <div className="mt-3 rounded-md bg-[var(--surface-2)] px-3 py-2 text-[12px] text-gray-500">
                   用例通过条件：所有检查点 PASS，无异常逃逸，未超时（默认超时 {c.timeout}s）。
                 </div>
+              </Panel>
+            )}
+
+            {tab === "code" && (
+              <Panel className="p-4">
+                <SectionTitle right={c.source?.file ? (
+                  <span className="mono text-[11px] text-gray-400">{c.source.file}:{c.source.line}</span>
+                ) : null}>
+                  <span className="inline-flex items-center gap-1.5"><FileText size={12} /> 执行代码</span>
+                </SectionTitle>
+                {c.source?.code ? (
+                  <pre className="max-h-[62vh] overflow-auto rounded-md border border-[var(--border)] bg-[#fcfcfd] p-3 text-[12px] leading-5">
+                    <code className="mono whitespace-pre">{c.source.code}</code>
+                  </pre>
+                ) : (
+                  <p className="text-[13px] text-gray-400">未找到该用例的源码文件。</p>
+                )}
               </Panel>
             )}
 

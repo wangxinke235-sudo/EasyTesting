@@ -177,18 +177,32 @@ class AgentService:
 
     def _case_source_info(self, cls: Any) -> dict[str, Any]:
         import inspect
+        src = ""
+        line = 0
         try:
             src = inspect.getsourcefile(cls) or ""
             _, line = inspect.getsourcelines(cls)
         except (OSError, TypeError):
-            src, line = "", 0
+            pass
+        code = ""
+        if src and Path(src).is_file():
+            try:
+                code = Path(src).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                code = ""
+        if not code:
+            try:
+                code = inspect.getsource(cls)
+            except (OSError, TypeError):
+                code = ""
         try:
             from ..framework.project import load_project
             root = load_project().root
             rel = str(Path(src).resolve().relative_to(root.resolve())) if src else ""
         except (FileNotFoundError, ValueError):
             rel = Path(src).name if src else ""
-        return {"file": rel, "line": line, "timeout": getattr(cls, "timeout", 600)}
+        return {"file": rel, "line": line, "timeout": getattr(cls, "timeout", 600),
+                "code": code}
 
     def case_detail(self, case_name: str, *, run_limit: int = 10) -> dict[str, Any] | None:
         """Full detail payload for one case: metadata, checks contract, recent runs."""
