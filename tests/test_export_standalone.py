@@ -159,6 +159,10 @@ async def test_standalone_bundle_runs_case_against_simulator(tmp_path: Path) -> 
         assert "async def postcondition_async(self):" in body
         assert "def failure(self):" in body
         assert "IAutosCase(testname=testcase_number[0]).startcase()" in body
+        assert "_EXPORTED_CASE_SOURCE" not in body
+        assert "_run_phase" not in body
+        assert 'self.check_assert(any("freq is" in l for l in lines), "cur_freq reports freq")' in body
+        assert 'self.check_assert(any("0x6000" in l for l in lines), "md reads register")' in body
     finally:
         # daemon thread; no clean stop needed for the test process
         assert thread.is_alive() or not thread.is_alive()
