@@ -8,7 +8,6 @@ bundle installs lightweight ``swarmtest.*`` compatibility modules in
 run without the platform package installed.
 """
 
-import argparse
 import asyncio
 import base64
 import datetime
@@ -816,6 +815,17 @@ def _literal_config_values(path: Path) -> dict[str, Any]:
     return values
 
 
+def _script_max_runtime_seconds(value: Any) -> float | None:
+    """Parse lcm_config ``script_max_runtime``; missing/<=0 means unlimited (None)."""
+    if value is None or value == "":
+        return None
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return None
+    return seconds if seconds > 0 else None
+
+
 def _string_dict(value: Any) -> dict[str, Any]:
     if isinstance(value, dict):
         return value
@@ -856,10 +866,14 @@ def _resolve_cida_project(script_path: str, argv: list[str]) -> Path | None:
     return None
 
 
-def _load_cida_config(project_root: Path) -> PlatformConfig:
+def _load_cida_config(
+    project_root: Path,
+    values: dict[str, Any] | None = None,
+) -> PlatformConfig:
     """Build a PlatformConfig from the CIDA lcm_config.py env_info string."""
     cfg_path = project_root / "TestConfig" / "lcm_config" / "lcm_config.py"
-    values = _literal_config_values(cfg_path)
+    if values is None:
+        values = _literal_config_values(cfg_path)
     env_info = _string_dict(values.get("env_info", {}))
     targets: dict[str, TargetConfig] = {}
     for name, info in env_info.items():
@@ -966,7 +980,7 @@ class _FrameMixin:
         print_stepname("4 失败")
 
     async def _execute(self, config: PlatformConfig, run_dir: Path,
-                       timeout_override: float = 0.0) -> dict[str, Any]:
+                       timeout_override: float | None = 0.0) -> dict[str, Any]:
         _install_runtime_modules()
         checks = CheckRecorder()
         logger = StepLogger(run_dir / "run.log")
@@ -989,10 +1003,12 @@ class _FrameMixin:
                 finally:
                     await self.postcondition_async()
 
-            timeout_s = (
-                timeout_override if timeout_override > 0
-                else float(getattr(self, "timeout", 600) or 600)
-            )
+            if timeout_override is None:
+                timeout_s: float | None = None
+            elif timeout_override > 0:
+                timeout_s = timeout_override
+            else:
+                timeout_s = float(getattr(self, "timeout", 600) or 600)
             await asyncio.wait_for(body(), timeout=timeout_s)
         except asyncio.TimeoutError:
             status = "timeout"
@@ -1067,8 +1083,11 @@ class _FrameMixin:
         stamp = time.strftime("%Y%m%d-%H%M%S")
         run_dir = project_root / "TestLog" / "runs" / f"{self.testcase_number}_{stamp}"
         try:
-            config = _load_cida_config(project_root)
-            asyncio.run(self._execute(config, run_dir, 0.0))
+            cfg_path = project_root / "TestConfig" / "lcm_config" / "lcm_config.py"
+            values = _literal_config_values(cfg_path)
+            config = _load_cida_config(project_root, values)
+            script_timeout = _script_max_runtime_seconds(values.get("script_max_runtime"))
+            asyncio.run(self._execute(config, run_dir, script_timeout))
         except Exception as exc:
             self.m_result = "fail"
             print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
@@ -1077,81 +1096,3 @@ class _FrameMixin:
         print(f"{self.testcase_number} {self.m_result} {begin} {end}")
         raise SystemExit(0)
 
-
-async def _run_cli(args: argparse.Namespace) -> int:
-    cases = load_exported_cases()
-    if args.list:
-        for name in sorted(cases):
-            cls = cases[name]
-            print(f"{name}\t{cls.title or ''}\t{cls.category or ''}")
-        return 0
-    if not cases:
-        print("ERROR: no embedded cases could be loaded", file=sys.stderr)
-        return 2
-    wanted = args.cases or list(cases)
-    unknown = [name for name in wanted if name not in cases]
-    if unknown:
-        print(f"ERROR: unknown case(s): {', '.join(unknown)}; available: {', '.join(sorted(cases))}", file=sys.stderr)
-        return 2
-
-    config_path = args.config or os.environ.get("SWARMTEST_CONFIG")
-    if config_path:
-        config = PlatformConfig.load(config_path)
-    elif args.ipu_host:
-        target = TargetConfig(
-            name="ipu", conn={"host": args.ipu_host, "port": args.ipu_port},
-            idle_resp=args.ipu_prompt, send_chunk_size=64, send_chunk_delay=0.001,
-            post_send_delay=0.05, read_timeout=args.read_timeout, hang_timeout=int(args.timeout or 100),
-        )
-        config = PlatformConfig(targets={"ipu": target})
-    else:
-        print("ERROR: provide --config <config.json> or --ipu-host <host> (telnet target)", file=sys.stderr)
-        return 2
-
-    run_root = Path(args.log_dir).resolve() / datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    run_root.mkdir(parents=True, exist_ok=True)
-    results: list[dict[str, Any]] = []
-    for name in wanted:
-        print(f"\n===== {name} : {cases[name].title or ''} =====", flush=True)
-        results.append(await _run_one(cases[name], config, run_root, args.timeout))
-
-    print("\n===== SUMMARY =====")
-    for r in results:
-        ck = r["checks"]
-        msg = f"[{r['status'].upper()}] {r['name']} ({r['duration_s']}s, checks {ck['passed']}/{ck['total']})"
-        if r.get("error"):
-            msg += f" — {r['error']}"
-        print(msg)
-    if args.report:
-        report_path = Path(args.report)
-        report_path.parent.mkdir(parents=True, exist_ok=True)
-        report_path.write_text(json.dumps({
-            "generated_at": datetime.datetime.now().isoformat(timespec="seconds"),
-            "config": str(config_path) if config_path else "inline",
-            "sim": {},
-            "results": results,
-        }, ensure_ascii=False, indent=2), encoding="utf-8")
-        print(f"report: {report_path}")
-    return 0 if all(r["status"] == "passed" for r in results) else 1
-
-
-def _standalone_main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(
-        description="Standalone exported SwarmTest cases (no swarmtest package required).")
-    parser.add_argument("--list", action="store_true", help="list embedded cases and exit")
-    parser.add_argument("--case", dest="cases", action="append", default=[],
-                        help="case id to run (repeatable; default: all)")
-    parser.add_argument("--config", default=None, help="project config.json with targets")
-    parser.add_argument("--ipu-host", default=None, help="quick shortcut: ipu telnet host")
-    parser.add_argument("--ipu-port", type=int, default=2323, help="quick shortcut: ipu telnet port")
-    parser.add_argument("--ipu-prompt", default="Huawei LiteOS #", help="quick shortcut: ipu prompt")
-    parser.add_argument("--read-timeout", type=float, default=2.0, help="target read timeout (seconds)")
-    parser.add_argument("--timeout", type=float, default=0.0, help="override per-case timeout (seconds)")
-    parser.add_argument("--log-dir", default="export_runs", help="directory for per-case logs")
-    parser.add_argument("--report", default=None, help="write JSON report to this path")
-    args = parser.parse_args(argv)
-    try:
-        rc = asyncio.run(_run_cli(args))
-    except KeyboardInterrupt:
-        rc = 130
-    raise SystemExit(rc)

@@ -117,7 +117,8 @@ lsof -iTCP:1024 -sTCP:LISTEN -P -n
 
 常用参数：`--project`、`--config`、`--environment`、`--sim`、`--host`、`--port`
 （`0` 为随机空闲端口，启动摘要打印实际端口与 TEP id）、`--manager-url`、
-`--advertise-host`、`--data-dir`（默认 `var/web`）、`--no-register`。
+`--advertise-host`、`--script-max-runtime`（单用例脚本最大秒数，`0` 不限时）、
+`--data-dir`（默认 `var/web`）、`--no-register`。
 `--no-register` 时仅提供 HTTP 路由并执行任务，不注册、不发 keepalive、不上传结果、
 不 complete。`Ctrl+C` 会取消当前/排队任务、注销 TEP 并关闭服务。
 
@@ -137,6 +138,7 @@ CIDA 配置放在未跟踪的 `workspace/projects/<project>/config.json` 的 `ci
     "sim": false,
     "registration": {"productId": "<CIDA productId>"},
     "case_aliases": {"pwr_241": "PMBUS_001"},
+    "script_max_runtime": 0,
     "register": true,
     "keepalive_interval_s": 60,
     "request_timeout_s": 10,
@@ -150,6 +152,11 @@ CIDA 配置放在未跟踪的 `workspace/projects/<project>/config.json` 的 `ci
   `envData` 中 `dut_id` 匹配 SwarmTest 环境，最后回退到 active 环境。
 - `sim: true`（或 `--sim`）强制使用本地模拟器；否则按项目/环境内 `sim` 配置启动。
 - `case_aliases`：CIDA `number`/`name` 到 SwarmTest 用例 `name`（或唯一 `title`）的显式映射。
+- `script_max_runtime`：单个 CIDA 用例/脚本的最大执行秒数（对应旧 `hutafagent.yml`
+  的 `script_max_runtime`）。缺省或 `0` 表示不限时；正数超时后终止该用例并标记
+  `timeout`。优先级：`--script-max-runtime` > 项目 `cida.script_max_runtime` >
+  `run_policy.timeout_s`（>0 时）> 不限时。非 CIDA 运行仍按原
+  `run_policy.timeout_s`/用例类 `timeout` 执行。
 - `advertise_host` 缺省时从 `manager_url` 推导本机 IP（manager 为本机地址则用
   `127.0.0.1`）。
 - `registration.productId` 必填且按项目绑定：注册 TEP 时使用该项目自己的 CIDA

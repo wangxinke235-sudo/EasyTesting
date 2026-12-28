@@ -106,6 +106,7 @@ swarmtest export --format python --out exports/cases_standalone
 # 目录结构与 CIDA 用例库一致；CIDA 执行机按以下方式调用，无需 --config：
 python "./TestScript/能效/原型验证/AMU/AMU_001/script.py" <project_root>
 # 读取 <project_root>/TestConfig/lcm_config/lcm_config.py 的 env_info/ftp_info，
+# 以及可选的 script_max_runtime（秒；未配置/0=不限时，正数=单用例执行上限），
 # 向 <project_root>/TestLog/result.txt 追加 "<case> <pass|fail> <begin> <end>"。
 
 # 同一脚本离线 standalone 运行（无需安装 swarmtest 包）：
@@ -128,6 +129,9 @@ python script.py --list                                # 查看内嵌用例
   `self.ipu` / `self.check_assert` 等接口。
 - `startcase()` 根据参数自动分支：带 `--config/--ipu-host/--list` 等选项走
   standalone 批量执行；无选项时按 CIDA 模式定位 `TestConfig/lcm_config/lcm_config.py`。
+- CIDA 模式默认不限制单用例执行时间；`lcm_config.py` 设置正数
+  `script_max_runtime` 时按该秒数超时终止并标记 `timeout`（`0`/缺省表示不限时）。
+  standalone 模式仍由 `--timeout` 控制（`0` 表示沿用用例类 `timeout`）。
 - `swarmtest_utils.py` 提供 `quick_config(host, port)` / `load_config(path)` /
   `run_cases(...)`，可按需组合多个用例脚本批量执行。
 - 依赖：Python 3.10+；telnet 目标需 `pip install telnetlib3`，SSH 目标需 `asyncssh`。

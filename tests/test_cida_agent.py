@@ -22,7 +22,7 @@ from swarmtest.cida.protocol import (  # noqa: E402
     CidaTask, CidaTestCase, build_result_item, clip_text, map_case_status,
     redact_payload,
 )
-from swarmtest.cida.runner import resolve_case  # noqa: E402
+from swarmtest.cida.runner import CidaTaskRunner, resolve_case  # noqa: E402
 from swarmtest.cida.speculate import (  # noqa: E402
     speculate_not_found, speculate_result, speculate_setup_error, speculate_stop,
 )
@@ -474,6 +474,50 @@ async def test_engine_cancel_event_stops_slow_case_without_retry(tmp_path: Path)
     assert result.error == "case cancelled"
     assert result.attempts == 1
     assert elapsed < 5.0
+
+
+@pytest.mark.asyncio
+async def test_cida_runner_script_max_runtime(cida_project, tmp_path: Path) -> None:
+    """Default CIDA runtime is unlimited; cida.script_max_runtime enforces a limit."""
+    pdir, _ = cida_project
+    (pdir / "cases" / "runtime_limit.py").write_text(
+        "import asyncio\n"
+        "from swarmtest.cases.base import ShellCase\n\n"
+        "class RuntimeLimitCase(ShellCase):\n"
+        "    name = 'RUNTIME_001'\n"
+        "    title = 'script runtime limit'\n"
+        "    timeout = 0.05\n\n"
+        "    async def run(self):\n"
+        "        await self.cmd('cur_freq')\n"
+        "        await asyncio.sleep(0.4)\n"
+        "        self.check('finished', True)\n",
+        encoding="utf-8",
+    )
+    store = AgentStore(tmp_path / "agent.db")
+    try:
+        runner = CidaTaskRunner(store=store, project="cidaproj", run_root=tmp_path / "runs")
+        payload = _task_payload(
+            task_id="TASK-RUNTIME-DEFAULT",
+            request_id="req-runtime-default",
+            cases=[{"uri": "/u/rt", "number": "RUNTIME_001", "name": "script runtime limit"}],
+        )
+        outcome = await runner.execute(CidaTask.from_payload(payload))
+        assert outcome.cases[0].status == "passed"
+
+        cfg_path = pdir / "config.json"
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        cfg["cida"]["script_max_runtime"] = 0.15
+        cfg_path.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+        payload = _task_payload(
+            task_id="TASK-RUNTIME-LIMIT",
+            request_id="req-runtime-limit",
+            cases=[{"uri": "/u/rt", "number": "RUNTIME_001", "name": "script runtime limit"}],
+        )
+        outcome = await runner.execute(CidaTask.from_payload(payload))
+        assert outcome.cases[0].status == "timeout"
+        assert "0.15" in outcome.cases[0].error_reason
+    finally:
+        store.close()
 
 
 # ---- agent end-to-end with mock manager -----------------------------------

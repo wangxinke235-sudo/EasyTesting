@@ -19,7 +19,9 @@ from .protocol import (
     DEFAULT_AGENT_PORT, DEFAULT_KEEPALIVE_INTERVAL_S, CidaTask,
     clip_text, error_response, extract_request_id, success_response,
 )
-from .runner import CidaCaseOutcome, CidaTaskOutcome, CidaTaskRunner
+from .runner import (
+    CidaCaseOutcome, CidaTaskOutcome, CidaTaskRunner, normalize_script_max_runtime,
+)
 from .server import create_http_server
 
 logger = logging.getLogger("swarmtest.cida.agent")
@@ -42,6 +44,7 @@ class CidaAgent:
         environment_id: str | None = None,
         force_sim: bool = False,
         case_aliases: dict[str, str] | None = None,
+        script_max_runtime: float | None = None,
         run_root: str | Path | None = None,
         host: str | None = None,
         port: int | None = None,
@@ -74,6 +77,11 @@ class CidaAgent:
         if case_aliases:
             aliases.update({str(k): str(v) for k, v in case_aliases.items() if k and v})
         self.case_aliases = aliases
+        raw_script_max_runtime = (
+            script_max_runtime if script_max_runtime is not None
+            else cida_cfg.get("script_max_runtime")
+        )
+        self.script_max_runtime = normalize_script_max_runtime(raw_script_max_runtime)
 
         self.host = str(host if host is not None else cida_cfg.get("host") or "0.0.0.0")
         port_value = port if port is not None else cida_cfg.get("port", DEFAULT_AGENT_PORT)
@@ -361,6 +369,7 @@ class CidaAgent:
             environment_id=self.environment_id,
             force_sim=self.force_sim,
             case_aliases=self.case_aliases,
+            script_max_runtime=self.script_max_runtime,
             run_root=self.run_root,
         )
 

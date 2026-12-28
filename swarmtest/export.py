@@ -705,7 +705,6 @@ from swarmtest_runtime import (  # noqa: F401  (runtime side effects install swa
     TestContext,
     _materialize_data,
     _run_one,
-    load_exported_cases,
 )
 
 

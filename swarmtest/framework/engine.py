@@ -25,6 +25,9 @@ class _CaseCancelled(Exception):
     """Raised internally when cancel_event fires while a case is running."""
 
 
+_UNSET_TIMEOUT = object()
+
+
 class TestEngine:
     def __init__(self, config: PlatformConfig, run_root: Path, *,
                  cancel_event: threading.Event | None = None) -> None:
@@ -36,7 +39,13 @@ class TestEngine:
         self.run_dir.mkdir(parents=True, exist_ok=True)
         self.logger = StepLogger(self.run_dir / "run.log")
 
-    async def run_case(self, case_cls: Type[TestCase]) -> CaseResult:
+    async def run_case(
+        self,
+        case_cls: Type[TestCase],
+        *,
+        timeout_s: float | None | object = _UNSET_TIMEOUT,
+    ) -> CaseResult:
+        """Run a case; ``timeout_s`` overrides policy/case timeout (``None`` = no limit)."""
         opts = dict(self.config.case_options.get(case_cls.name, {}))
         policy = self.config.run_policy or {}
         retries = int(opts.get("retries",
@@ -45,7 +54,7 @@ class TestEngine:
         max_attempts = max(1, retries + 1)
         result: CaseResult | None = None
         for attempt in range(1, max_attempts + 1):
-            result = await self._run_case_once(case_cls, attempt)
+            result = await self._run_case_once(case_cls, attempt, timeout_s=timeout_s)
             if result.status in ("passed", "cancelled"):
                 break
             if attempt < max_attempts:
@@ -92,7 +101,13 @@ class TestEngine:
         except BaseException:  # noqa: BLE001 - task was cancelled or already finished
             pass
 
-    async def _run_case_once(self, case_cls: Type[TestCase], attempt: int = 1) -> CaseResult:
+    async def _run_case_once(
+        self,
+        case_cls: Type[TestCase],
+        attempt: int = 1,
+        *,
+        timeout_s: float | None | object = _UNSET_TIMEOUT,
+    ) -> CaseResult:
         name = case_cls.name
         title = case_cls.title or name
         case_id = datetime.datetime.now().strftime("%H%M%S")
@@ -122,8 +137,11 @@ class TestEngine:
                 if not ctx.options.get("skip_run", False):
                     await case.run()
 
-            timeout_s = float(self.config.run_policy.get("timeout_s", 0) or 0)
-            effective_timeout = timeout_s if timeout_s > 0 else case_cls.timeout
+            if timeout_s is _UNSET_TIMEOUT:
+                policy_timeout = float(self.config.run_policy.get("timeout_s", 0) or 0)
+                effective_timeout = policy_timeout if policy_timeout > 0 else case_cls.timeout
+            else:
+                effective_timeout = timeout_s
             await self._wait_body(body(), effective_timeout)
         except _CaseCancelled:
             status = "cancelled"

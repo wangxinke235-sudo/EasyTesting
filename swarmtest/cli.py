@@ -249,6 +249,10 @@ def main(argv: list[str] | None = None) -> int:
                               help="listen port (default: config or 1024)")
     p_cida_serve.add_argument("--manager-url", default=None)
     p_cida_serve.add_argument("--advertise-host", default=None)
+    p_cida_serve.add_argument(
+        "--script-max-runtime", type=float, default=None,
+        help="per-case script runtime limit seconds (0 = unlimited; default: config or unlimited)",
+    )
     p_cida_serve.add_argument("--data-dir", default="var/web")
     p_cida_serve.add_argument("--no-register", action="store_true",
                               help="do not register/keepalive/upload/complete with TEPManager")
@@ -513,6 +517,7 @@ def _cida_serve(args: argparse.Namespace) -> int:
             port=args.port,
             manager_url=args.manager_url,
             advertise_host=args.advertise_host,
+            script_max_runtime=args.script_max_runtime,
             register=False if args.no_register else None,
         )
     except Exception as exc:  # noqa: BLE001
@@ -540,6 +545,7 @@ def _cida_serve(args: argparse.Namespace) -> int:
     print(f"  TEP id:      {agent.tep_id}")
     print(f"  project:     {agent.project_name or '(未找到工程)'}")
     print(f"  environment: {agent.environment_id or '(自动: task env -> active)'}")
+    print(f"  script_max:  {'unlimited' if agent.script_max_runtime <= 0 else f'{agent.script_max_runtime:g}s'}")
     print(f"  sim:         {'forced (--sim)' if agent.force_sim else 'project/env config'}")
     print(f"  manager:     {agent.manager_url or '(未配置，仅监听；不上传/complete)'}")
     print(f"  register:    {'yes' if agent.manager_url and agent.register else 'no'}")

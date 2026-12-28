@@ -27,6 +27,20 @@ from .speculate import (
 
 logger = logging.getLogger("swarmtest.cida.runner")
 
+DEFAULT_SCRIPT_MAX_RUNTIME = 0.0  # 0/negative = no per-case runtime limit (legacy intent)
+
+
+def normalize_script_max_runtime(value: Any) -> float:
+    """Normalize hutafagent-style ``script_max_runtime`` (seconds; <=0 = unlimited)."""
+    if value is None or value == "":
+        return DEFAULT_SCRIPT_MAX_RUNTIME
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        logger.warning("invalid CIDA script_max_runtime=%r; treating as unlimited", value)
+        return DEFAULT_SCRIPT_MAX_RUNTIME
+    return seconds if seconds > 0 else DEFAULT_SCRIPT_MAX_RUNTIME
+
 
 @dataclass
 class CidaCaseOutcome:
@@ -76,6 +90,7 @@ class _Runtime:
     registry: CaseRegistry | None = None
     environment: dict[str, Any] | None = None
     aliases: dict[str, str] = field(default_factory=dict)
+    script_max_runtime: float = DEFAULT_SCRIPT_MAX_RUNTIME
     error: str = ""
 
 
@@ -143,6 +158,7 @@ class CidaTaskRunner:
         environment_id: str | None = None,
         force_sim: bool = False,
         case_aliases: dict[str, str] | None = None,
+        script_max_runtime: float | None = None,
         run_root: Path | None = None,
     ) -> None:
         self.store = store
@@ -151,6 +167,10 @@ class CidaTaskRunner:
         self.environment_id = environment_id
         self.force_sim = bool(force_sim)
         self.case_aliases = dict(case_aliases or {})
+        self.script_max_runtime = (
+            normalize_script_max_runtime(script_max_runtime)
+            if script_max_runtime is not None else None
+        )
         self.run_root_base = Path(run_root) if run_root else Path("runs") / "cida"
         self._seq = 1
         self.stop_event: Any = None
@@ -205,6 +225,13 @@ class CidaTaskRunner:
             if isinstance(raw_aliases, dict):
                 aliases.update({str(k): str(v) for k, v in raw_aliases.items() if k and v})
             aliases.update({str(k): str(v) for k, v in self.case_aliases.items() if k and v})
+            script_max_runtime = (
+                self.script_max_runtime
+                if self.script_max_runtime is not None
+                else normalize_script_max_runtime(
+                    cida_cfg.get("script_max_runtime", DEFAULT_SCRIPT_MAX_RUNTIME)
+                )
+            )
 
             env_summary: dict[str, Any] | None = None
             if env is not None:
@@ -220,6 +247,7 @@ class CidaTaskRunner:
                 registry=registry,
                 environment=env_summary,
                 aliases=aliases,
+                script_max_runtime=script_max_runtime,
             )
         except Exception as exc:  # noqa: BLE001
             return _Runtime(
@@ -261,6 +289,7 @@ class CidaTaskRunner:
             },
             "task": summary,
             "cases": cases_meta,
+            "script_max_runtime_s": runtime.script_max_runtime,
         }
         if runtime.error:
             meta["setup_error"] = clip_text(runtime.error, 500)
@@ -428,6 +457,15 @@ class CidaTaskRunner:
         on_result: Callable[[CidaCaseOutcome], Any] | None,
     ) -> None:
         task_run_dir = self.run_root_base / outcome.run_id
+        policy_timeout = 0.0
+        if runtime.config is not None:
+            policy_timeout = float((runtime.config.run_policy or {}).get("timeout_s", 0) or 0)
+        if runtime.script_max_runtime > 0:
+            case_timeout: float | None = runtime.script_max_runtime
+        elif policy_timeout > 0:
+            case_timeout = policy_timeout
+        else:
+            case_timeout = None  # CIDA default: no per-case runtime limit
         for seq, (tc, resolution) in enumerate(zip(task.testcases, resolutions)):
             cls, matched_by, resolution_detail = resolution
             if self.stop_event is not None and self.stop_event.is_set():
@@ -478,7 +516,7 @@ class CidaTaskRunner:
             assert runtime.config is not None
             engine = TestEngine(runtime.config, task_run_dir, cancel_event=self.stop_event)
             try:
-                result = await engine.run_case(cls)
+                result = await engine.run_case(cls, timeout_s=case_timeout)
                 end_ms = int(time.time() * 1000)
                 status = result.status
                 duration = float(result.duration_s or 0.0)
