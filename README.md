@@ -28,6 +28,7 @@ workspace/
 | [docs/architecture.md](docs/architecture.md) | 分层架构、执行流程、运行产物、配置模型、关键设计决策 |
 | [docs/case-form.md](docs/case-form.md) | 用例表单 → 验证方案 / 可执行用例（字段、`commands` 语法、示例） |
 | [docs/cases-and-engine.md](docs/cases-and-engine.md) | 用例编写、注册、执行引擎选项（retries/fail-fast）、报告字段 |
+| [docs/cida.md](docs/cida.md) | CIDA/TEPManager 执行机、协议与结果语义、CIDA 格式 Python 导出、超时配置 |
 | [docs/simulator.md](docs/simulator.md) | 本地固件模拟器接口、地址拓扑来源、已知行为处理 |
 | [docs/firmware-and-hardware.md](docs/firmware-and-hardware.md) | 构建/烧写/复位工作流、真实硬件配置 |
 | [docs/evaluation.md](docs/evaluation.md) | 评测层（参考 fe2/evals）：Task/Criterion/Suite/Iteration/SQLite 持久化 |
@@ -99,6 +100,8 @@ Agent/Web 数据位于 `var/`：`agent.db`（运行、用例结果、事件时�
 `web/runs/<run_id>/patches/`（运行中代码修改的 `.patch` 备份）。
 
 ## CIDA 执行机（TEPManager）
+
+完整的模块分层、协议/结果语义、导出链路和超时配置见 [docs/cida.md](docs/cida.md)。
 
 SwarmTest 可直接作为 CIDA 执行机（TEP）运行，接收 TEPManager 下发的任务并在
 `workspace/` 项目用例上执行；结果写入 `var/web/agent.db`，可在 Web 工作台查看。

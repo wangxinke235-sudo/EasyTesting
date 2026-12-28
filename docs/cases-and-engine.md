@@ -90,6 +90,8 @@ swarmtest export --format xlsx --form 表单.xlsx          # 指定表单源（.
 
 ### CIDA 用例格式 Python 导出（可离线 standalone 运行）
 
+完整架构、双运行模式和超时语义见 [CIDA 集成说明](cida.md)。
+
 ```bash
 swarmtest export --format python --out exports/cases_standalone
 # 产物为 CIDA TestScript 树：每用例目录含 script.py + testcase_config.py
