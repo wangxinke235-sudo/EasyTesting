@@ -118,11 +118,14 @@ python script.py --list                                # 查看内嵌用例
   `class IAutosCase(IautosTestCaseFrame)`、`precondition_async` /
   `procedure_async` / `postcondition_async` 三个 async 方法、`failure`、末尾
   `IAutosCase(testname=testcase_number[0]).startcase()`。
-- 不重写业务代码：每个用例脚本内嵌自身用例源码，`IautosTestCaseFrame` 把
-  CIDA 生命周期代理到内嵌 SwarmTest 用例（`precondition_async` →
-  `procedure_async` → `postcondition_async`），运行时在 `sys.modules` 预置最小
-  `swarmtest.*` 兼容模块；`iautos_compat.py`、用例基类、`iautos_data/reg_info/*.json`
-  （zlib+base64，运行时解包到临时目录）内嵌在共享 `swarmtest_runtime.py`。
+- 用例代码直接展开到 `IAutosCase` 的三个 phase 方法中（`precondition` /
+  `procedure` / `postcondition` 重命名为 `*_async`，保留原有方法体、嵌套函数、
+  类属性与辅助方法），不再内嵌整份用例源码或通过代理回调执行；`failure` 仅打印
+  `4 失败`。共享 `swarmtest_runtime.py` 在 `sys.modules` 预置最小 `swarmtest.*`
+  兼容模块，并内嵌 `iautos_compat.py`、用例基类、`iautos_data/reg_info/*.json`
+  （zlib+base64，运行时解包到临时目录）及 FTP 小文件；`IautosTestCaseFrame`
+  组合兼容层 `IAutosCaseBase`，使展开后的方法可直接使用 `self.targets` /
+  `self.ipu` / `self.check_assert` 等接口。
 - `startcase()` 根据参数自动分支：带 `--config/--ipu-host/--list` 等选项走
   standalone 批量执行；无选项时按 CIDA 模式定位 `TestConfig/lcm_config/lcm_config.py`。
 - `swarmtest_utils.py` 提供 `quick_config(host, port)` / `load_config(path)` /

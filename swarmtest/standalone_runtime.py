@@ -33,7 +33,6 @@ _DATA_ROOT: Path | None = None
 _EXPORTED_DATA: dict[str, str] = {}
 _EXPORTED_COMPAT_SOURCE = ""
 _EXPORTED_BASE_SOURCE = ""
-_EXPORTED_CASE_SOURCE = ""
 _EXPORTED_SCRIPT_PATH = ""
 
 
@@ -681,7 +680,14 @@ def _exec_source(name: str, source: str) -> types.ModuleType:
     return mod
 
 
+_RUNTIME_INSTALLED = False
+_IAutosCaseBase: type | None = None
+
+
 def _install_runtime_modules() -> None:
+    global _RUNTIME_INSTALLED, _IAutosCaseBase
+    if _RUNTIME_INSTALLED:
+        return
     _make_module("swarmtest", {"__path__": []})
     _make_module("swarmtest.framework", {"__path__": []})
     _make_module("swarmtest.cases", {"__path__": []})
@@ -724,8 +730,13 @@ def _install_runtime_modules() -> None:
         "active_project_name": lambda *a, **k: "standalone",
     })
     _exec_source("swarmtest.cases.base", _EXPORTED_BASE_SOURCE)
-    _exec_source("swarmtest.cases.iautos_compat", _EXPORTED_COMPAT_SOURCE)
-
+    compat_mod = _exec_source("swarmtest.cases.iautos_compat", _EXPORTED_COMPAT_SOURCE)
+    _IAutosCaseBase = compat_mod.IAutosCaseBase
+    global IautosTestCaseFrame
+    IautosTestCaseFrame = type(
+        "IautosTestCaseFrame", (_FrameMixin, _IAutosCaseBase), {"__module__": __name__}
+    )
+    _RUNTIME_INSTALLED = True
 
 async def _run_one(case_cls: type, config: PlatformConfig, run_dir: Path,
                    timeout_override: float = 0.0) -> dict[str, Any]:
@@ -780,34 +791,12 @@ async def _run_one(case_cls: type, config: PlatformConfig, run_dir: Path,
     }
 
 
-def _load_exported_cases() -> dict[str, type]:
-    _install_runtime_modules()
-    loaded: dict[str, type] = {}
-    mod_name = "swarmtest.cases._exported_case"
-    try:
-        mod = _exec_source(mod_name, _EXPORTED_CASE_SOURCE)
-    except Exception as exc:
-        print(f"ERROR loading embedded case source: {type(exc).__name__}: {exc}", file=sys.stderr)
-        return loaded
-    for value in vars(mod).values():
-        if (isinstance(value, type) and issubclass(value, TestCase)
-                and value is not TestCase and value is not getattr(sys.modules["swarmtest.cases.base"], "ShellCase", None)
-                and getattr(value, "name", "") not in ("", "unnamed")
-                and value.__module__ == mod_name):
-            loaded[value.name] = value
-    return loaded
-
-
-load_exported_cases = _load_exported_cases
-
-
 def print_stepname(name: Any) -> None:
     print(f"==> {name}", flush=True)
 
 
 def log_message(level: Any, *args: Any) -> None:
     print(f"[{level}] {' '.join(str(a) for a in args)}", flush=True)
-
 
 def _literal_config_values(path: Path) -> dict[str, Any]:
     """Read simple ``name = literal`` assignments without executing project code."""
@@ -929,71 +918,70 @@ def _report_cida_result(project_root: Path, number: str, result: str,
             print(f"WARN: cannot write CIDA result {path}: {exc}", file=sys.stderr)
 
 
-class IautosTestCaseFrame:
-    """Bridge to the CIDA async IAutosCase lifecycle.
+class _FrameMixin:
+    """CIDA-compatible case mixin produced by SwarmTest Python export.
 
-    Exported scripts subclass this with ``precondition_async`` /
-    ``procedure_async`` / ``postcondition_async`` and call ``startcase()`` like
-    a CIDA script.  ``_run_phase`` delegates to the embedded SwarmTest case.
-
-    ``startcase()`` supports both invocation styles:
-    - CIDA: ``python script.py <project_root>`` reads
-      ``TestConfig/lcm_config/lcm_config.py`` and writes ``result.txt``.
-    - Standalone: ``python script.py --config ...|--ipu-host ...`` runs the
-      embedded case through ``swarmtest_utils.run_cases``.
+    Exported case scripts subclass this with the inlined ``precondition_async``
+    / ``procedure_async`` / ``postcondition_async`` bodies and call
+    ``startcase()`` like a CIDA script.  ``_install_runtime_modules()`` rebases
+    this class onto the compat layer's ``IAutosCaseBase`` so the bodies can use
+    ``self.targets`` / ``self.ipu`` / ``self.check_assert`` directly.
     """
 
-    def __init__(self, testcase_name: str = "", testname: Any = "") -> None:
-        self.testcase_name = testcase_name
-        if isinstance(testname, (list, tuple)):
-            testname = testname[0] if testname else ""
-        self.testcase_number = str(testname or testcase_name)
+    def __init__(self, ctx: Any = None, testcase_name: str = "", testname: Any = "") -> None:
+        if isinstance(ctx, TestContext):
+            super().__init__(ctx)
+            self.testcase_name = str(getattr(self, "name", ""))
+        else:
+            if ctx is not None and not testcase_name:
+                testcase_name = str(ctx)
+            if isinstance(testname, (list, tuple)):
+                testname = testname[0] if testname else ""
+            self.testcase_name = str(testcase_name or testname or getattr(self, "name", ""))
+            self.testcase_number = str(testname or testcase_name or getattr(self, "name", ""))
+            self.ctx = None
+            self.targets = {}
+            self._virtual_time = 0.0
         self.m_result = "pass"
         self.last_result: dict[str, Any] | None = None
-        self._case: Any = None
-        self._ctx: TestContext | None = None
-        self._logger: StepLogger | None = None
-        self._checks: CheckRecorder | None = None
-
-    async def _run_phase(self, phase: str) -> None:
-        if self._case is None:
-            raise RuntimeError("case lifecycle started before setup")
-        fn = getattr(self._case, phase, None)
-        if fn is not None:
-            await fn()
 
     async def precondition_async(self) -> None:
-        await self._run_phase("precondition")
+        return
 
     async def procedure_async(self) -> None:
-        await self._run_phase("procedure")
+        return
 
     async def postcondition_async(self) -> None:
-        await self._run_phase("postcondition")
+        return
 
+    async def run(self) -> None:
+        try:
+            await self.precondition_async()
+            if self.m_result == "pass":
+                await self.procedure_async()
+        finally:
+            await self.postcondition_async()
+ 
     def failure(self) -> None:
         print_stepname("4 失败")
 
-    async def _run_bridge_case(self, config: PlatformConfig, run_dir: Path,
-                               timeout_override: float = 0.0) -> dict[str, Any]:
-        cases = load_exported_cases()
-        case_cls = cases.get(self.testcase_number)
-        if case_cls is None:
-            raise RuntimeError(f"case {self.testcase_number!r} is not embedded in this script")
+    async def _execute(self, config: PlatformConfig, run_dir: Path,
+                       timeout_override: float = 0.0) -> dict[str, Any]:
+        _install_runtime_modules()
         checks = CheckRecorder()
         logger = StepLogger(run_dir / "run.log")
-        ctx = TestContext(config=config, case_name=case_cls.name, run_dir=run_dir,
+        ctx = TestContext(config=config, case_name=self.name, run_dir=run_dir,
                           logger=logger, checks=checks)
-        case = case_cls(ctx)
-        self._case, self._ctx = case, ctx
-        self._logger, self._checks = logger, checks
+        self.ctx = ctx
+        self.targets = {}
+        self._virtual_time = 0.0
+        self.m_result = "pass"
         t0 = asyncio.get_running_loop().time()
         status = "passed"
         error: str | None = None
-        self.m_result = "pass"
         try:
             async def body() -> None:
-                await case.setup()
+                await self.setup()
                 try:
                     await self.precondition_async()
                     if self.m_result == "pass":
@@ -1001,7 +989,10 @@ class IautosTestCaseFrame:
                 finally:
                     await self.postcondition_async()
 
-            timeout_s = timeout_override if timeout_override > 0 else float(case_cls.timeout or 600)
+            timeout_s = (
+                timeout_override if timeout_override > 0
+                else float(getattr(self, "timeout", 600) or 600)
+            )
             await asyncio.wait_for(body(), timeout=timeout_s)
         except asyncio.TimeoutError:
             status = "timeout"
@@ -1013,7 +1004,7 @@ class IautosTestCaseFrame:
             logger.error(error, traceback=traceback.format_exc())
         finally:
             try:
-                await asyncio.wait_for(case.teardown(), timeout=180)
+                await asyncio.wait_for(self.teardown(), timeout=180)
             except Exception as exc:
                 msg = f"teardown failed: {type(exc).__name__}: {exc}"
                 logger.error(msg, traceback=traceback.format_exc())
@@ -1036,8 +1027,8 @@ class IautosTestCaseFrame:
                 logger.error(f"failure hook failed: {type(exc).__name__}: {exc}")
         duration = round(asyncio.get_running_loop().time() - t0, 2)
         result = {
-            "name": case_cls.name,
-            "title": case_cls.title or case_cls.name,
+            "name": self.name,
+            "title": getattr(self, "title", "") or self.name,
             "status": status,
             "duration_s": duration,
             "checks": checks.summary(),
@@ -1056,18 +1047,11 @@ class IautosTestCaseFrame:
         if any(arg in standalone_flags or arg.startswith("--") for arg in argv):
             from swarmtest_utils import parse_args, resolve_config, run_cases
             args = parse_args(argv)
-            cases = load_exported_cases()
             if args.list:
-                for name in sorted(cases):
-                    cls = cases[name]
-                    print(f"{name}\t{cls.title or ''}\t{cls.category or ''}")
+                print(f"{self.name}\t{getattr(self, 'title', '')}\t{getattr(self, 'category', '')}")
                 raise SystemExit(0)
-            if self.testcase_number not in cases:
-                print(f"ERROR: case {self.testcase_number!r} is not embedded in this script",
-                      file=sys.stderr)
-                raise SystemExit(2)
             config = resolve_config(args)
-            rc = asyncio.run(run_cases(cases, [self.testcase_number], config,
+            rc = asyncio.run(run_cases({self.name: type(self)}, [self.name], config,
                                        log_dir=args.log_dir, timeout=args.timeout,
                                        report=args.report))
             raise SystemExit(rc)
@@ -1084,7 +1068,7 @@ class IautosTestCaseFrame:
         run_dir = project_root / "TestLog" / "runs" / f"{self.testcase_number}_{stamp}"
         try:
             config = _load_cida_config(project_root)
-            asyncio.run(self._run_bridge_case(config, run_dir, 0.0))
+            asyncio.run(self._execute(config, run_dir, 0.0))
         except Exception as exc:
             self.m_result = "fail"
             print(f"{type(exc).__name__}: {exc}", file=sys.stderr)

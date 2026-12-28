@@ -5,18 +5,20 @@ rows come from the project case form (xlsx/json) merged with case class
 attributes and case_meta.yaml so every exported row maps 1:1 to the form.
 
 Python export writes a CIDA-style TestScript tree (per-case ``script.py`` +
-``testcase_config.py``) with the original generated case sources,
-``iautos_compat`` and a shared runtime embedded; it runs on any machine with
-Python 3.10+ (telnetlib3 for telnet targets, asyncssh for SSH) without the
-swarmtest package installed.
+``testcase_config.py``) with each case's phases expanded inline into the
+``IAutosCase`` methods; ``iautos_compat`` and a shared runtime are embedded,
+so it runs on any machine with Python 3.10+ (telnetlib3 for telnet targets,
+asyncssh for SSH) without the swarmtest package installed.
 """
 from __future__ import annotations
 
+import ast
 import asyncio
 import base64
 import json
 import re
 import sys
+import textwrap
 import zipfile
 import zlib
 from pathlib import Path
@@ -448,6 +450,138 @@ def _case_topology(case_cls: Type[TestCase]) -> Any:
         return str(value)
 
 
+def _node_source(lines: list[str], node: ast.AST) -> str:
+    """Return an AST node's original source dedented to column 0."""
+    start = getattr(node, "lineno", 1) - 1
+    end = getattr(node, "end_lineno", start + 1)
+    return textwrap.dedent("".join(lines[start:end])).rstrip("\n")
+
+
+def _is_swarmtest_import(node: ast.AST) -> bool:
+    if isinstance(node, ast.ImportFrom):
+        return (node.module or "").startswith("swarmtest")
+    if isinstance(node, ast.Import):
+        return any(alias.name.startswith("swarmtest") for alias in node.names)
+    return False
+
+
+def _render_case_script(case_source: str, name: str, title: str, ftp_note: str,
+                        class_name: str) -> str:
+    """Expand a SwarmTest case file into a CIDA script with inline phase bodies."""
+    tree = ast.parse(case_source)
+    lines = case_source.splitlines(keepends=True)
+    case_cls_node: ast.ClassDef | None = None
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef) and node.name == class_name:
+            case_cls_node = node
+            break
+    if case_cls_node is None:
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef):
+                case_cls_node = node
+                break
+    if case_cls_node is None:
+        raise ValueError(f"case {name}: no class definition found")
+
+    imports: list[str] = []
+    module_body: list[str] = []
+    for index, node in enumerate(tree.body):
+        if index == 0 and isinstance(node, ast.Expr) and isinstance(
+            node.value, ast.Constant
+        ) and isinstance(node.value.value, str):
+            continue
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            if isinstance(node, ast.ImportFrom) and node.module == "__future__":
+                continue
+            if _is_swarmtest_import(node):
+                continue
+            imports.append(_node_source(lines, node))
+        elif node is case_cls_node:
+            continue
+        else:
+            module_body.append(_node_source(lines, node))
+
+    attrs: list[str] = []
+    helpers: list[str] = []
+    phases: dict[str, str] = {}
+    for node in case_cls_node.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if node.name in ("precondition", "procedure", "postcondition"):
+                if node.body:
+                    body_lines = lines[node.body[0].lineno - 1:node.end_lineno]
+                    body = textwrap.dedent("".join(body_lines)).rstrip("\n")
+                else:
+                    body = "    pass"
+                phases[node.name] = f"async def {node.name}_async(self):\n" + "\n".join(
+                    ("    " + line if line.strip() else line) for line in body.splitlines()
+                )
+            else:
+                helpers.append(_node_source(lines, node))
+        elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.Expr)):
+            attrs.append(_node_source(lines, node))
+
+    def _indent(block: str) -> str:
+        return "\n".join(("    " + line if line.strip() else line) for line in block.splitlines())
+
+    parts: list[str] = [
+        f'# -*- coding: utf-8 -*-\n'
+        f'"""{title or name} (case {name}) — CIDA-format export from SwarmTest.\n\n'
+        f'CIDA run:       python script.py <project_root>\n'
+        f'Standalone run: python script.py --ipu-host <host> [--config config.json]\n'
+        f'Deps:  telnetlib3 (telnet) / asyncssh (SSH); shared runtime is\n'
+        f'       TestScript/swarmtest_runtime.py; no swarmtest package required.\n'
+        f'{ftp_note}'
+        f'"""\n'
+        f'from __future__ import annotations\n'
+        f'\n'
+    ]
+    if imports:
+        parts.append("\n".join(imports) + "\n")
+    parts.append(
+        'import os\n'
+        'import sys\n'
+        '\n'
+        '_HERE = os.path.dirname(os.path.realpath(__file__))\n'
+        '_TESTSCRIPT_ROOT = _HERE\n'
+        'while os.path.basename(_TESTSCRIPT_ROOT).lower() != "testscript":\n'
+        '    _parent = os.path.dirname(_TESTSCRIPT_ROOT)\n'
+        '    if _parent == _TESTSCRIPT_ROOT:\n'
+        '        _TESTSCRIPT_ROOT = _HERE\n'
+        '        break\n'
+        '    _TESTSCRIPT_ROOT = _parent\n'
+        'if _TESTSCRIPT_ROOT not in sys.path:\n'
+        '    sys.path.insert(0, _TESTSCRIPT_ROOT)\n'
+        '\n'
+        'from testcase_config import *  # noqa: F401,F403\n'
+        'import swarmtest_runtime as _runtime\n'
+        '_runtime._install_runtime_modules()\n'
+        'from swarmtest.cases.iautos_compat import *  # noqa: F401,F403\n'
+        'from swarmtest_runtime import IautosTestCaseFrame, print_stepname\n'
+        '\n'
+        '_runtime._EXPORTED_SCRIPT_PATH = os.path.realpath(__file__)\n'
+    )
+    if module_body:
+        parts.append("\n\n" + "\n\n".join(module_body) + "\n")
+    parts.append("\n\nclass IAutosCase(IautosTestCaseFrame):\n")
+    class_parts: list[str] = []
+    if attrs:
+        class_parts.append(_indent("\n".join(attrs)))
+    if helpers:
+        class_parts.append(_indent("\n".join(helpers)))
+    for phase in ("precondition", "procedure", "postcondition"):
+        if phase in phases:
+            class_parts.append(_indent(phases[phase]))
+        else:
+            class_parts.append(f"    async def {phase}_async(self):\n        return")
+    class_parts.append('    def failure(self):\n        print_stepname("4 失败")')
+    parts.append("\n\n".join(class_parts) + "\n")
+    parts.append(
+        "\n\nif __name__ == '__main__':\n"
+        "    IAutosCase(testname=testcase_number[0]).startcase()\n"
+    )
+    return "".join(parts)
+
+
 def _testcase_config_source(case_cls: Type[TestCase]) -> str:
     name = case_cls.name
     title = getattr(case_cls, "title", "") or name
@@ -535,7 +669,7 @@ def export_python(cases: Iterable[Type[TestCase]], out_path: str | Path, *,
         embedded_data,
         '}',
         '',
-        '_EXPORTED_CASE_SOURCE = ""',
+
         '',
     ]
     (testscript_root / "swarmtest_runtime.py").write_text("\n".join(runtime_parts), encoding="utf-8")
@@ -675,56 +809,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             if missing:
                 parts.append("  NOT embedded (source file unavailable): " + ", ".join(missing))
             ftp_note = "\n".join(parts) + "\n"
-        script = (
-            f'# -*- coding: utf-8 -*-\n'
-            f'"""{title or name} (case {name}) — CIDA-format export from SwarmTest.\n\n'
-            f'CIDA run:       python script.py <project_root>\n'
-            f'Standalone run: python script.py --ipu-host <host> [--config config.json]\n'
-            f'Deps:  telnetlib3 (telnet) / asyncssh (SSH); shared runtime is\n'
-            f'       TestScript/swarmtest_runtime.py; no swarmtest package required.\n'
-            f'{ftp_note}'
-            f'"""\n'
-            f'from __future__ import annotations\n'
-            f'\n'
-            f'import os\n'
-            f'import sys\n'
-            f'\n'
-            f'_HERE = os.path.dirname(os.path.realpath(__file__))\n'
-            f'_TESTSCRIPT_ROOT = _HERE\n'
-            f'while os.path.basename(_TESTSCRIPT_ROOT).lower() != "testscript":\n'
-            f'    _parent = os.path.dirname(_TESTSCRIPT_ROOT)\n'
-            f'    if _parent == _TESTSCRIPT_ROOT:\n'
-            f'        _TESTSCRIPT_ROOT = _HERE\n'
-            f'        break\n'
-            f'    _TESTSCRIPT_ROOT = _parent\n'
-            f'if _TESTSCRIPT_ROOT not in sys.path:\n'
-            f'    sys.path.insert(0, _TESTSCRIPT_ROOT)\n'
-            f'\n'
-            f'from testcase_config import *  # noqa: F401,F403\n'
-            f'import swarmtest_runtime as _runtime\n'
-            f'from swarmtest_runtime import IautosTestCaseFrame, print_stepname\n'
-            f'\n'
-            f'_runtime._EXPORTED_SCRIPT_PATH = os.path.realpath(__file__)\n'
-            f'# original SwarmTest case source (embedded; runtime installs compat modules)\n'
-            f'_runtime._EXPORTED_CASE_SOURCE = {case_sources[name]!r}\n'
-            f'\n'
-            f'\n'
-            f'class IAutosCase(IautosTestCaseFrame):\n'
-            f'    async def precondition_async(self):\n'
-            f'        await self._run_phase("precondition")\n'
-            f'\n'
-            f'    async def procedure_async(self):\n'
-            f'        await self._run_phase("procedure")\n'
-            f'\n'
-            f'    async def postcondition_async(self):\n'
-            f'        await self._run_phase("postcondition")\n'
-            f'\n'
-            f'    def failure(self):\n'
-            f'        print_stepname("4 失败")\n'
-            f'\n'
-            f'\n'
-            f"if __name__ == '__main__':\n"
-            f'    IAutosCase(testname=testcase_number[0]).startcase()\n'
+        script = _render_case_script(
+            case_sources[name], name, title, ftp_note, case_cls.__name__
         )
         case_dir = testscript_root.joinpath(*_case_category_parts(case_cls)) / _safe_path_part(name)
         case_dir.mkdir(parents=True, exist_ok=True)
