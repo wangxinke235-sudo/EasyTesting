@@ -438,6 +438,7 @@ export default function App() {
             onBack={() => setCaseDetailName(null)}
             onRunCase={(name) => requestRun([name])}
             onOpenRun={(runId, focusCase) => openRun(runId, focusCase)}
+            onCaseUpdated={async () => { try { setCases(await api("/api/cases")); } catch {} }}
           />
         ) : (
           <>

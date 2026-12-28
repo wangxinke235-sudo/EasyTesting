@@ -202,6 +202,40 @@ class Project:
             return {str(k): v for k, v in cases.items() if isinstance(v, dict)}
         return {}
 
+    def update_case_meta(self, case_name: str, updates: dict[str, Any]) -> dict[str, Any]:
+        """Persist per-case metadata overrides (e.g. b_version) into case_meta.yaml."""
+        p = self.root / "case_meta.yaml"
+        data: dict[str, Any]
+        if p.is_file():
+            try:
+                loaded = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+            except (yaml.YAMLError, OSError):
+                loaded = {}
+            data = loaded if isinstance(loaded, dict) else {}
+        else:
+            data = {}
+        raw_cases = data.get("cases", data) if isinstance(data, dict) else {}
+        if isinstance(raw_cases, list):
+            cases: dict[str, Any] = {str(c.get("name", "")): c for c in raw_cases
+                                     if isinstance(c, dict) and c.get("name")}
+        elif isinstance(raw_cases, dict):
+            cases = {str(k): (v if isinstance(v, dict) else {}) for k, v in raw_cases.items()}
+        else:
+            cases = {}
+        entry = dict(cases.get(case_name) or {})
+        for key, value in updates.items():
+            if value is None or (isinstance(value, str) and not value.strip()):
+                entry.pop(key, None)
+            else:
+                entry[key] = value.strip() if isinstance(value, str) else value
+        if entry:
+            cases[case_name] = entry
+        else:
+            cases.pop(case_name, None)
+        data["cases"] = cases
+        p.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        return entry
+
     def load_cases(self) -> CaseRegistry:
         reg = CaseRegistry()
         if not self.cases_dir.is_dir():
