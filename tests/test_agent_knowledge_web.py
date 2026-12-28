@@ -972,6 +972,7 @@ def test_case_detail_endpoint_exposes_metadata_and_runs(web_server, tmp_path: Pa
     ]), encoding="utf-8")
     (proj_root / "case_meta.yaml").write_text(
         "cases:\n  LOCAL_STATUS:\n    description: 用例详细描述\n"
+        "    b_version: B500\n"
         "    preconditions: 固件已启动\n"
         "    steps:\n      - 执行 cur_freq\n      - 校验返回行数\n"
         "    success_criteria:\n      - cur_freq 返回行数大于 0\n",
@@ -984,6 +985,9 @@ def test_case_detail_endpoint_exposes_metadata_and_runs(web_server, tmp_path: Pa
     s.trust_env = False
     detail = s.get(f"{base}/api/cases/LOCAL_STATUS", timeout=5).json()
     assert detail["case"]["description"] == "用例详细描述"
+    assert detail["case"]["b_version"] == "B500"
+    assert any(c.get("name") == "LOCAL_STATUS" and "b_version" in c
+               for c in s.get(f"{base}/api/cases", timeout=5).json())
     assert detail["case"]["preconditions"] == "固件已启动"
     assert detail["case"]["steps_meta"] == ["执行 cur_freq", "校验返回行数"]
     assert detail["case"]["success_criteria"] == ["cur_freq 返回行数大于 0"]

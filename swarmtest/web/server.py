@@ -150,6 +150,7 @@ class AgentService:
             "description": getattr(cls, "description", ""),
             "category": getattr(cls, "category", "") or "",
             "form_id": getattr(cls, "form_id", "") or "",
+            "b_version": getattr(cls, "b_version", "") or "",
             "timeout": getattr(cls, "timeout", 600),
             "product": getattr(cls, "product", ""),
         }
@@ -201,6 +202,10 @@ class AgentService:
         meta = self.case_info(cls)
         if meta_file.get("form_id"):
             meta["form_id"] = meta_file["form_id"]
+        meta["b_version"] = (
+            str(getattr(cls, "b_version", "") or meta_file.get("b_version")
+                or (form or {}).get("b_version") or "").strip()
+        )
         def pick(attr: str, *keys: str, default=""):
             return (getattr(cls, attr, "") or next((meta_file[k] for k in keys if meta_file.get(k)), "")
                     or next(((form or {}).get(k) for k in keys if (form or {}).get(k)), "") or default)
@@ -233,6 +238,8 @@ class AgentService:
                 "level": form.get("level", ""),
                 "tp": form.get("tp", ""),
                 "auto": form.get("auto", ""),
+                "ver": form.get("ver", ""),
+                "b_version": form.get("b_version", ""),
             }
         kb = self._kb()
         if kb is not None:

@@ -139,6 +139,7 @@ class TestCase:
     timeout: int = 600
     # Case detail metadata (shown on the Web case detail page)
     form_id: str = ""                         # case-form row id, e.g. DPM_001
+    b_version: str = ""                       # B version label, e.g. B300 / B500
     preconditions: str = ""
     steps: tuple[str, ...] = ()
     success_criteria: tuple[str, ...] = ()
