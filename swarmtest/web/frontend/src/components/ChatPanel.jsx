@@ -44,7 +44,7 @@ function ThinkBox({ stream }) {
   );
 }
 
-export default function ChatPanel({ llmStatus, onRunStarted, onOpenSettings }) {
+export default function ChatPanel({ llmStatus, onOpenSettings, onRunStarted, width = 360 }) {
   const [conversations, setConversations] = useState([]);
   const [currentId, setCurrentId] = useState(null);
   const [showHistory, setShowHistory] = useState(false);
@@ -224,7 +224,7 @@ export default function ChatPanel({ llmStatus, onRunStarted, onOpenSettings }) {
 
   let lastTopic = "";
   return (
-    <aside className="flex h-full min-h-0 flex-col border-l border-[var(--border)] bg-white">
+    <aside style={{ width }} className="flex h-full min-h-0 flex-none flex-col border-l border-[var(--border)] bg-white">
       <div className="flex flex-nowrap items-center gap-1.5 overflow-hidden border-b border-[var(--border)] px-2.5 py-2.5">
         <Bot size={15} className="flex-none text-[var(--accent)]" />
         <h2 className="whitespace-nowrap text-[13px] font-semibold">对话指令</h2>
