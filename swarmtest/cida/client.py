@@ -12,7 +12,7 @@ from typing import Any
 
 import requests
 
-from .protocol import DEFAULT_REGISTRATION, CidaTask
+from .protocol import DEFAULT_REGISTRATION, REGISTRATION_FIELDS, CidaTask
 
 logger = logging.getLogger("swarmtest.cida.client")
 
@@ -134,10 +134,17 @@ class CidaApi:
 
     def register_executor(self, registration: dict[str, Any] | None = None) -> str:
         profile = dict(DEFAULT_REGISTRATION)
-        for key in DEFAULT_REGISTRATION:
+        for key in REGISTRATION_FIELDS:
             value = (registration or {}).get(key)
             if value not in (None, ""):
                 profile[key] = str(value)
+        product_id = str(profile.get("productId") or "").strip()
+        if not product_id:
+            raise CidaApiError(
+                "register executor requires CIDA productId "
+                "(config.json -> cida.registration.productId)"
+            )
+        profile["productId"] = product_id
         url = f"http://{self.tep_id}"
         body = [{
             "rgId": profile["rgId"],

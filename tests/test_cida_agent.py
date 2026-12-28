@@ -221,6 +221,7 @@ def cida_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path,
         "cida": {
             "host": "127.0.0.1",
             "port": 0,
+            "registration": {"productId": "CIDA-PRODUCT-TEST"},
             "case_aliases": {"PWR_ALIAS": "PMBUS_001"},
         },
     }
@@ -477,6 +478,21 @@ async def test_engine_cancel_event_stops_slow_case_without_retry(tmp_path: Path)
 
 # ---- agent end-to-end with mock manager -----------------------------------
 
+def test_agent_requires_project_product_id_for_registration(cida_project, tmp_path: Path) -> None:
+    pdir, _ = cida_project
+    cfg_path = pdir / "config.json"
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    cfg["cida"].pop("registration", None)
+    cfg_path.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+    with pytest.raises(ValueError, match=r"cida\.registration\.productId"):
+        CidaAgent(
+            data_dir=tmp_path / "data",
+            project="cidaproj",
+            manager_url="http://127.0.0.1:1",
+            advertise_host="127.0.0.1",
+        )
+
+
 def test_agent_send_tc_uploads_results_and_persists_db(cida_project, tmp_path: Path) -> None:
     manager = MockManager()
     agent = CidaAgent(
@@ -497,6 +513,7 @@ def test_agent_send_tc_uploads_results_and_persists_db(cida_project, tmp_path: P
         assert reg["name"] == agent.tep_id
         assert reg["url"] == f"http://{agent.tep_id}"
         assert reg["status"] == "idle"
+        assert reg["productId"] == "CIDA-PRODUCT-TEST"
 
         payload = _task_payload(
             task_id="TASK-E2E",

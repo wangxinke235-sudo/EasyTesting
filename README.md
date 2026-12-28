@@ -135,6 +135,7 @@ CIDA 配置放在未跟踪的 `workspace/projects/<project>/config.json` 的 `ci
     "advertise_host": "10.0.0.20",
     "environment": "<env-id>",
     "sim": false,
+    "registration": {"productId": "<CIDA productId>"},
     "case_aliases": {"pwr_241": "PMBUS_001"},
     "register": true,
     "keepalive_interval_s": 60,
@@ -150,7 +151,10 @@ CIDA 配置放在未跟踪的 `workspace/projects/<project>/config.json` 的 `ci
 - `sim: true`（或 `--sim`）强制使用本地模拟器；否则按项目/环境内 `sim` 配置启动。
 - `case_aliases`：CIDA `number`/`name` 到 SwarmTest 用例 `name`（或唯一 `title`）的显式映射。
 - `advertise_host` 缺省时从 `manager_url` 推导本机 IP（manager 为本机地址则用
-  `127.0.0.1`）；`registration` 可覆盖 TEP 注册 profile 字段。
+  `127.0.0.1`）。
+- `registration.productId` 必填且按项目绑定：注册 TEP 时使用该项目自己的 CIDA
+  productId；未配置且启用注册（`manager_url` + `register: true`）时启动直接报错。
+  `registration` 还可覆盖 TEP 注册 profile 的 `rgId`/`type`/`version`/`workspaceId`。
 - 一个执行机后台单 worker 串行执行任务，避免共享板卡/串口/端点冲突；新任务排队。
 
 ### HTTP 路由与执行语义

@@ -33,10 +33,12 @@ DEFAULT_ERROR_TEXT = "执行器未上报任何错误,Agent自动回填原因。"
 DEFAULT_AGENT_PORT = 1024
 DEFAULT_KEEPALIVE_INTERVAL_S = 60.0
 
-# TEP registration defaults from the original iAutos Agent v6 protocol.
+# TEP registration profile from the original iAutos Agent v6 protocol.
+# productId is project/product specific and comes from project config
+# (config.json -> cida.registration.productId) instead of a global default.
+REGISTRATION_FIELDS = ("rgId", "productId", "type", "version", "workspaceId")
 DEFAULT_REGISTRATION: dict[str, str] = {
     "rgId": "TICC",
-    "productId": "df91b11c50db4009a959db0ffe4acc99",
     "type": "TEP_xCloud",
     "version": "v17.07.30-debug",
     "workspaceId": "3748f8af-80b9-4c77-9f8b-cb99770b9d1b",

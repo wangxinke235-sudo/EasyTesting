@@ -96,6 +96,15 @@ class CidaAgent:
         if registration:
             reg_profile.update(registration)
         self.registration = reg_profile
+        if self.manager_url and self.register:
+            product_id = str(self.registration.get("productId") or "").strip()
+            if not product_id:
+                label = self.project_name or project or "(未指定)"
+                raise ValueError(
+                    f"项目 {label} 缺少 CIDA productId，请在项目 config.json 的 "
+                    "cida.registration.productId 中配置"
+                )
+            self.registration["productId"] = product_id
 
         def _number(explicit: Any, key: str, default: float, *, integer: bool = False) -> float:
             value = explicit if explicit is not None else cida_cfg.get(key, default)
