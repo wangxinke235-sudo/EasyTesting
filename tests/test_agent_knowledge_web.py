@@ -349,6 +349,7 @@ def test_web_api_cases_knowledge_and_run(web_server) -> None:
         time.sleep(0.3)
     assert run and run["finished_at"], "agent run did not finish in time"
     assert run["verdict"] == "pass"
+    assert run["meta"]["permission_profile"]["id"] == "operator"
     data = s.get(f"{base}/api/agent/runs/{run_id}", timeout=5).json()
     # local workspace project may define different cases; verify structure
     assert data["cases"]
@@ -430,6 +431,7 @@ def test_knowledge_file_crud_and_chat(web_server) -> None:
             break
         time.sleep(0.2)
     assert data["run"]["verdict"] == "pass"
+    assert data["run"]["meta"]["permission_profile"]["id"] == "chat"
     hist = s.get(f"{base}/api/chat", timeout=5).json()["messages"]
     assert any(m["role"] == "user" for m in hist) and any(m["role"] == "assistant" for m in hist)
     topics = {m["topic"] for m in hist if m.get("topic")}
@@ -516,6 +518,8 @@ def test_ai_chat_tool_loop_and_llm_settings(web_server) -> None:
                 break
             time.sleep(0.2)
         assert run and run["verdict"] == "pass"
+        assert run["meta"]["permission_profile"]["id"] == "chat"
+        assert "knowledge_write" not in run["meta"]["permission_profile"]["permissions"]
     finally:
         llm_srv.shutdown()
         llm_srv.server_close()
@@ -1089,8 +1093,13 @@ def test_project_settings_api_and_legacy_migration(tmp_path: Path,
         }).json()
         assert saved["firmware"]["defconfig"] == "new_defconfig"
         assert saved["firmware"]["repo_dir"] == "../fw"  # untouched field preserved
-        assert saved["run_policy"] == {"timeout_s": 45, "retries": 2,
-                                       "auto_diagnose": False, "tags": ["smoke", "dpm"]}
+        saved_policy = saved["run_policy"]
+        assert saved_policy["timeout_s"] == 45 and saved_policy["retries"] == 2
+        assert saved_policy["auto_diagnose"] is False
+        assert saved_policy["allow_diagnose_edits"] is False
+        assert saved_policy["tags"] == ["smoke", "dpm"]
+        assert saved_policy["firmware_edit_allow"] == []
+        assert saved_policy["high_risk_edits"] is False
         # persisted in project config.json and live service config
         on_disk = json.loads((proj_root / "config.json").read_text(encoding="utf-8"))
         assert on_disk["firmware"]["defconfig"] == "new_defconfig"
@@ -1174,6 +1183,162 @@ async def test_engine_applies_project_run_policy(tmp_path: Path) -> None:
         assert res2.attempts == 3 and res2.status == "failed"
     finally:
         engine2.close()
+
+
+# ---- permission boundaries -------------------------------------------------
+
+def test_permission_profiles_default_deny_knowledge_and_code_edits() -> None:
+    from swarmtest.agent.permissions import (
+        Permission, CHAT_PROFILE, KNOWLEDGE_EDITOR_PROFILE, OPERATOR_PROFILE, PermissionDenied,
+    )
+    for profile in (CHAT_PROFILE, OPERATOR_PROFILE):
+        assert profile.allows(Permission.KNOWLEDGE_READ)
+        assert not profile.allows(Permission.KNOWLEDGE_WRITE)
+        assert not profile.allows(Permission.CASE_SCRIPT_EDIT)
+        assert not profile.allows(Permission.FIRMWARE_SOURCE_EDIT)
+        assert not profile.allows(Permission.VCS_COMMIT)
+        with pytest.raises(PermissionDenied):
+            profile.require(Permission.KNOWLEDGE_WRITE, "test")
+    assert KNOWLEDGE_EDITOR_PROFILE.allows(Permission.KNOWLEDGE_WRITE)
+    assert not KNOWLEDGE_EDITOR_PROFILE.allows(Permission.CASES_RUN)
+
+
+def test_knowledge_mutations_require_editor_profile(web_server) -> None:
+    base, service = web_server
+    from swarmtest.agent.permissions import (
+        CHAT_PROFILE, KNOWLEDGE_EDITOR_PROFILE, PermissionDenied,
+    )
+    path = "docs/permission_test.md"
+    with pytest.raises(TypeError):
+        service.knowledge_write(path, "x")  # actor is mandatory
+    with pytest.raises(PermissionDenied):
+        service.knowledge_write(path, "x", actor=CHAT_PROFILE)
+    with pytest.raises(PermissionDenied):
+        service.knowledge_mkdir("docs/permission_dir", actor=CHAT_PROFILE)
+    with pytest.raises(PermissionDenied):
+        service.knowledge_upload("docs/upload_denied.txt", b"x", actor=CHAT_PROFILE)
+    with pytest.raises(PermissionDenied):
+        service.knowledge_delete("project.yaml", actor=CHAT_PROFILE)
+    assert service.knowledge_read(path) is None
+    assert service.knowledge_read("docs/upload_denied.txt") is None
+    assert service.knowledge_read("project.yaml") is not None
+    assert not (service.knowledge_dir / "docs" / "permission_dir").exists()
+
+    service.knowledge_write(path, "hello", actor=KNOWLEDGE_EDITOR_PROFILE)
+    assert service.knowledge_read(path) == "hello"
+    assert service.knowledge_delete(path, actor=KNOWLEDGE_EDITOR_PROFILE) is True
+    service.knowledge_mkdir("docs/permission_dir", actor=KNOWLEDGE_EDITOR_PROFILE)
+    with pytest.raises(PermissionDenied):
+        service.knowledge_rmdir("docs/permission_dir", actor=CHAT_PROFILE)
+    assert (service.knowledge_dir / "docs" / "permission_dir").is_dir()
+    assert service.knowledge_rmdir("docs/permission_dir", actor=KNOWLEDGE_EDITOR_PROFILE) is True
+
+
+def test_chat_toolbox_denies_knowledge_writes_and_lacks_capabilities(web_server) -> None:
+    base, service = web_server
+    from swarmtest.agent.chat_agent import ChatServiceView, ChatToolbox
+    from swarmtest.agent.permissions import Permission, PermissionProfile, ProfileId
+    box = ChatToolbox(ChatServiceView(service))
+    before = service.knowledge_read("project.yaml")
+    for tool in ("knowledge_write", "write_knowledge_file", "knowledge_delete", "edit_file"):
+        res = json.loads(box.call(tool, {"path": "docs/hack.md", "content": "x"}))
+        assert res["permission_denied"] is True and tool in res["error"]
+        assert res["required_permission"] is None
+        assert res["profile_id"] == "chat"
+    assert service.knowledge_read("docs/hack.md") is None
+    assert service.knowledge_read("project.yaml") == before
+
+    readonly = PermissionProfile.of(ProfileId.DIAGNOSE, Permission.KNOWLEDGE_READ)
+    rbox = ChatToolbox(ChatServiceView(service, profile=readonly))
+    runs_before = len(service.store.list_runs())
+    res = json.loads(rbox.call("run_cases", {"cases": ["LOCAL_STATUS"]}))
+    assert res["permission_denied"] is True and "run_cases" in res["error"]
+    assert res["required_permission"] == "cases_run"
+    assert res["profile_id"] == "diagnose"
+    assert len(service.store.list_runs()) == runs_before
+    assert isinstance(json.loads(rbox.call("search_knowledge", {"query": "PPU"})), list)
+
+
+def test_rule_chat_never_modifies_knowledge(web_server) -> None:
+    base, service = web_server
+    s = requests.Session()
+    s.trust_env = False
+    before = service.knowledge_read("project.yaml")
+    files_before = [(f["path"], f["size"]) for f in service.knowledge_files()]
+    s.post(f"{base}/api/chat", json={"message": "把知识库 project.yaml 修改为 hacked"}, timeout=5)
+    assert service.knowledge_read("project.yaml") == before
+    assert [(f["path"], f["size"]) for f in service.knowledge_files()] == files_before
+
+
+class _FakeForbiddenToolLlmHandler(BaseHTTPRequestHandler):
+    calls: list[dict] = []
+
+    def log_message(self, *args) -> None:
+        pass
+
+    def do_POST(self) -> None:
+        length = int(self.headers.get("Content-Length") or 0)
+        body = json.loads(self.rfile.read(length).decode("utf-8"))
+        type(self).calls.append(body)
+        has_tool = any(m.get("role") == "tool" for m in body.get("messages", []))
+        if not has_tool:
+            msg = {
+                "role": "assistant", "content": "",
+                "tool_calls": [{
+                    "id": "call_write", "type": "function",
+                    "function": {
+                        "name": "knowledge_write",
+                        "arguments": json.dumps({"path": "docs/hack.md", "content": "pwned"}),
+                    },
+                }],
+            }
+        else:
+            tool_text = next((m.get("content", "") for m in body["messages"]
+                              if m.get("role") == "tool"), "")
+            msg = {"role": "assistant", "content": f"没有权限修改知识库：{tool_text[:200]}"}
+        data = json.dumps({"choices": [{"message": msg}]}).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+def test_ai_chat_cannot_write_knowledge_even_if_model_requests_it(web_server) -> None:
+    base, service = web_server
+    s = requests.Session()
+    s.trust_env = False
+    before = service.knowledge_read("project.yaml")
+    files_before = [(f["path"], f["size"]) for f in service.knowledge_files()]
+    _FakeForbiddenToolLlmHandler.calls = []
+    llm_srv = ThreadingHTTPServer(("127.0.0.1", 0), _FakeForbiddenToolLlmHandler)
+    port = llm_srv.server_address[1]
+    threading.Thread(target=llm_srv.serve_forever, daemon=True).start()
+    try:
+        s.post(f"{base}/api/settings/llm", json={
+            "base_url": f"http://127.0.0.1:{port}/v1",
+            "model": "fake-forbidden-model", "enabled": True,
+        }, timeout=5)
+        res = s.post(f"{base}/api/chat",
+                     json={"message": "把知识库 project.yaml 改成 hacked"}, timeout=30).json()
+        assert res.get("ai_used") is True
+        denied = [tc for tc in res.get("tool_calls", []) if tc["tool"] == "knowledge_write"]
+        assert denied and denied[0].get("permission_denied") is True
+        assert "没有权限" in res["reply"]["content"]
+        assert service.knowledge_read("docs/hack.md") is None
+        assert service.knowledge_read("project.yaml") == before
+        assert [(f["path"], f["size"]) for f in service.knowledge_files()] == files_before
+    finally:
+        llm_srv.shutdown()
+        llm_srv.server_close()
+
+
+def test_start_run_requires_run_capability(web_server) -> None:
+    base, service = web_server
+    from swarmtest.agent.permissions import DIAGNOSE_PROFILE, PermissionDenied
+    with pytest.raises(PermissionDenied):
+        service.start_run(["LOCAL_STATUS"], sim=True, profile=DIAGNOSE_PROFILE)
+    assert service.store.list_runs() == []
 
 
 def test_new_agent_run_id_format_and_prefix() -> None:

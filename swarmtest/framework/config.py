@@ -99,7 +99,10 @@ class PlatformConfig:
 
 
 def default_run_policy() -> dict[str, Any]:
-    return {"timeout_s": 0, "retries": 0, "auto_diagnose": True, "tags": []}
+    return {"timeout_s": 0, "retries": 0, "auto_diagnose": True, "tags": [],
+            "allow_diagnose_edits": False,
+            "firmware_edit_allow": [], "firmware_edit_deny": [],
+            "high_risk_edits": False, "edit_max_lines": 40, "edit_max_files": 4}
 
 
 def normalize_run_policy(value: Any) -> dict[str, Any]:
@@ -116,6 +119,19 @@ def normalize_run_policy(value: Any) -> dict[str, Any]:
     except (TypeError, ValueError):
         pass
     out["auto_diagnose"] = bool(value.get("auto_diagnose", True))
+    out["allow_diagnose_edits"] = bool(value.get("allow_diagnose_edits", False))
+    out["high_risk_edits"] = bool(value.get("high_risk_edits", False))
+    for key, default in (("edit_max_lines", 40), ("edit_max_files", 4)):
+        try:
+            out[key] = max(0, int(value.get(key, default) or 0))
+        except (TypeError, ValueError):
+            out[key] = default
+    for key in ("firmware_edit_allow", "firmware_edit_deny"):
+        raw = value.get(key, [])
+        if isinstance(raw, str):
+            raw = [t.strip() for t in raw.replace("，", ",").split(",") if t.strip()]
+        if isinstance(raw, list):
+            out[key] = [str(t).strip().strip("/") for t in raw if str(t).strip()]
     tags = value.get("tags", [])
     if isinstance(tags, str):
         tags = [t.strip() for t in tags.replace("，", ",").split(",") if t.strip()]

@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { Download, AlertTriangle, Lightbulb, Terminal, BookOpen } from "lucide-react";
 import { Badge, Btn, Panel } from "../ui";
+import PatchPanel from "./PatchPanel";
 
 function Tabs({ tab, setTab, counts }) {
   const items = [
@@ -23,13 +24,14 @@ function Tabs({ tab, setTab, counts }) {
   );
 }
 
-export default function CaseDetail({ run, caseData }) {
+export default function CaseDetail({ run, caseData, patches = [] }) {
   const [tab, setTab] = useState("all");
   if (!caseData) return null;
   const ck = caseData.checks || {};
   const checks = ck.checks || [];
   const diag = caseData.diagnosis;
   const logs = Array.isArray(caseData.logs) ? caseData.logs : [];
+  const casePatches = (patches || []).filter(p => p.case_name === caseData.case_name);
 
   return (
     <Panel className="p-4">
@@ -184,6 +186,15 @@ export default function CaseDetail({ run, caseData }) {
               </pre>
             </div>
           )}
+        </div>
+      )}
+
+      {(tab === "all" || tab === "diag") && casePatches.length > 0 && (
+        <div className={diag ? "mt-4" : ""}>
+          <h4 className="mb-2 text-[12px] font-semibold text-gray-500">
+            代码修改备份{casePatches.every(p => p.restored) ? "（已还原）" : "（存在恢复异常）"}
+          </h4>
+          <PatchPanel runId={run?.run_id} patches={casePatches} />
         </div>
       )}
     </Panel>

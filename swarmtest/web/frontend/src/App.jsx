@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Play, RefreshCw, Search, Square, CheckSquare, ListChecks, BookOpen, History, Server, Settings } from "lucide-react";
+import { Play, RefreshCw, Search, Square, CheckSquare, ListChecks, BookOpen, History, Server, Settings, AlertTriangle } from "lucide-react";
 import { api, downloadApi } from "./api";
 import { Badge, Btn, Panel, SectionTitle } from "./ui";
 import ChatPanel from "./components/ChatPanel";
 import CaseDetail from "./components/CaseDetail";
+import PatchPanel from "./components/PatchPanel";
 import KnowledgeView from "./components/KnowledgeView";
 import PlatformView from "./components/PlatformView";
 import CaseTree from "./components/CaseTree";
@@ -287,6 +288,10 @@ export default function App() {
 
   const run = runData?.run;
   const runCases = runData?.cases || [];
+  const patches = runData?.patches || [];
+  const patchFileCount = patches.reduce((n, p) => n + (p.files?.length || 0), 0);
+  const restoreFailed = patches.filter(p => !p.restored);
+  const vcsViolations = events.filter(ev => ev.kind === "vcs_violation");
   const total = run?.meta?.cases?.length ?? runCases.length;
   const done = runCases.filter(c => c.status && !["running", "pending"].includes(c.status)).length;
   const passed = runCases.filter(c => c.status === "passed").length;
@@ -490,9 +495,17 @@ export default function App() {
             {run && (
               <>
                 <Panel className="mb-3 p-4">
-                  <div className="mb-3 flex items-center gap-2">
+                  <div className="mb-3 flex flex-wrap items-center gap-2">
                     <Badge tone={run.status} dot>{run.status}</Badge>
                     {run.verdict && <Badge tone={run.verdict}>{run.verdict}</Badge>}
+                    {patches.length > 0 && (
+                      <Badge tone={restoreFailed.length ? "fail" : "pass"} dot>
+                        代码修改 {patchFileCount} 个文件 · {restoreFailed.length ? `恢复失败 ${restoreFailed.length}` : "已全部还原"}
+                      </Badge>
+                    )}
+                    {vcsViolations.length > 0 && (
+                      <Badge tone="fail" dot>VCS 异常 {vcsViolations.length}</Badge>
+                    )}
                     <span className="mono text-[12px] text-gray-500">{run.run_id}</span>
                     <div className="flex-1" />
                     {!run.finished_at && <Btn onClick={cancelRun} disabled={canceling}><Square size={12} /> {canceling ? "取消中…" : "取消运行"}</Btn>}
@@ -500,6 +513,24 @@ export default function App() {
                       <span className="text-[11px] text-gray-500">{cancelMsg}</span>
                     )}
                   </div>
+                  {(restoreFailed.length > 0 || vcsViolations.length > 0) && (
+                    <div className="mb-3 flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700">
+                      <AlertTriangle size={14} className="mt-0.5 flex-none" />
+                      <div className="space-y-1">
+                        {restoreFailed.map(p => (
+                          <div key={p.patch_id} className="break-all">
+                            用例 <span className="mono">{p.case_name}</span> 现场恢复失败：{p.restore_error || "存在未恢复的修改"}；补丁备份：
+                            <span className="mono"> runs/{run.run_id}/patches/{p.patch_file || `${p.patch_id}.patch`}</span>
+                          </div>
+                        ))}
+                        {vcsViolations.map(ev => (
+                          <div key={`vcs-${ev.seq}`} className="break-all">
+                            检测到禁止的 VCS 状态变化：<span className="mono">{ev.detail || ""}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                   <div className="grid grid-cols-[96px_1fr] gap-x-3 gap-y-1 text-[13px]">
                     <div className="text-gray-400">开始时间</div><div className="mono text-[12px]">{run.started_at || ""}</div>
                     <div className="text-gray-400">结束时间</div><div className="mono text-[12px]">{run.finished_at || "进行中…"}</div>
@@ -522,6 +553,15 @@ export default function App() {
                          style={{ width: `${pct}%` }} />
                   </div>
                 </Panel>
+
+                {patches.length > 0 && (
+                  <Panel className="mb-3 p-4">
+                    <SectionTitle>
+                      代码修改备份{restoreFailed.length === 0 ? "（已全部还原）" : "（存在恢复异常）"}
+                    </SectionTitle>
+                    <PatchPanel runId={run.run_id} patches={patches} />
+                  </Panel>
+                )}
 
                 {run.final_analysis && (
                   <Panel className="mb-3 border-l-4 border-l-[var(--accent)] p-4">
@@ -566,22 +606,36 @@ export default function App() {
                   </Panel>
                 )}
 
-                {activeCase && <CaseDetail run={run} caseData={activeCase} />}
+                {activeCase && <CaseDetail run={run} caseData={activeCase} patches={patches} />}
 
                 {events.length > 0 && (
                   <Panel className="p-4">
                     <SectionTitle>执行与定位时间线</SectionTitle>
                     <div className="relative ml-1 border-l border-[var(--border)] pl-4">
                       {events.map(ev => {
-                        const bad = ["case_fail", "case_error", "diagnosis_result"].includes(ev.kind);
-                        const good = ["case_pass", "run_finish"].includes(ev.kind);
-                        const accent = ["llm", "tool_call", "probe", "diagnosis_start"].includes(ev.kind);
+                        const bad = ["case_fail", "case_error", "diagnosis_result", "restore_error", "vcs_violation", "patch_persist_error", "code_edit_denied"].includes(ev.kind);
+                        const good = ["case_pass", "run_finish", "restore_done"].includes(ev.kind);
+                        const accent = ["llm", "tool_call", "probe", "diagnosis_start", "patch_captured", "stale_recovery", "code_edit", "code_edit_summary"].includes(ev.kind);
+                        const patchBadge = {
+                          guard_snapshot: ["neutral", "现场快照"],
+                          patch_captured: ["accent", "代码修改"],
+                          code_edit: ["accent", "定位修改"],
+                          code_edit_summary: ["accent", "修改汇总"],
+                          code_edit_denied: ["fail", "修改被拒"],
+                          edit_skipped: ["warn", "修改未启用"],
+                          restore_done: ["pass", "已恢复"],
+                          restore_error: ["fail", "恢复异常"],
+                          vcs_violation: ["fail", "VCS 异常"],
+                          stale_recovery: ["warn", "旧现场恢复"],
+                          patch_persist_error: ["fail", "备份失败"],
+                        }[ev.kind];
                         return (
                           <div key={ev.seq} className="relative pb-3 last:pb-0">
                             <span className={`absolute -left-[21px] top-1.5 h-2 w-2 rounded-full ring-2 ring-white ${
                               bad ? "bg-[var(--err)]" : good ? "bg-emerald-500" : accent ? "bg-[var(--accent)]" : "bg-gray-300"}`} />
-                            <div className="flex items-baseline gap-2 text-[13px]">
+                            <div className="flex flex-wrap items-baseline gap-2 text-[13px]">
                               <span className="mono text-[10px] text-gray-400">#{ev.seq} {String(ev.ts || "").slice(11, 19)}</span>
+                              {patchBadge && <Badge tone={patchBadge[0]}>{patchBadge[1]}</Badge>}
                               <span className="font-medium">{ev.title || ""}</span>
                             </div>
                             {ev.detail && (
