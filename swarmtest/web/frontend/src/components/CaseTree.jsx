@@ -34,7 +34,7 @@ function collectCases(node) {
   return out;
 }
 
-export default function CaseTree({ cases, selected, setSelected, onRunSelected, disabledRun, onOpenCase, onExport, exportBusy }) {
+export default function CaseTree({ cases, selected, setSelected, onRunSelected, disabledRun, onOpenCase, onExport, exportBusy, onBatchEdit }) {
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState(() => new Set());
   const autoExpanded = useRef(false);
@@ -174,6 +174,13 @@ export default function CaseTree({ cases, selected, setSelected, onRunSelected, 
           disabled={disabledRun || selectedCount === 0}
           onClick={() => onRunSelected([...selected])}>运行选中 ({selectedCount})</Btn>
       </div>
+      {onBatchEdit && (
+        <div className="mb-2 flex items-center gap-1.5">
+          <Btn className="flex-1 !px-2 !py-1 !text-[12px]" disabled={selectedCount === 0}
+            title="批量修改选中用例的 B 版本"
+            onClick={() => onBatchEdit([...selected])}>批量改B版本 ({selectedCount})</Btn>
+        </div>
+      )}
       {onExport && (
         <div className="mb-2 flex items-center gap-1.5">
           <Btn className="flex-1 !px-2 !py-1 !text-[12px]" disabled={exportBusy}

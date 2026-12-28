@@ -291,6 +291,17 @@ class AgentService:
         detail["recent_runs"] = runs
         return detail
 
+    @staticmethod
+    def _clean_case_updates(updates: dict[str, Any]) -> dict[str, Any]:
+        allowed = {"b_version"}
+        clean = {k: v for k, v in (updates or {}).items() if k in allowed}
+        if "b_version" in clean:
+            raw = str(clean["b_version"] or "").strip()
+            if raw and not raw.upper().startswith("B"):
+                raw = "B" + raw
+            clean["b_version"] = raw
+        return clean
+
     def update_case_meta(self, case_name: str,
                          updates: dict[str, Any]) -> dict[str, Any] | None:
         """Update per-case metadata (currently b_version) in project case_meta.yaml."""
@@ -300,15 +311,25 @@ class AgentService:
         project = self._project()
         if project is None:
             raise ValueError("project workspace not available")
-        allowed = {"b_version"}
-        clean = {k: v for k, v in (updates or {}).items() if k in allowed}
-        if "b_version" in clean:
-            raw = str(clean["b_version"] or "").strip()
-            if raw and not raw.upper().startswith("B"):
-                raw = "B" + raw
-            clean["b_version"] = raw
-        project.update_case_meta(case_name, clean)
+        project.update_case_meta(case_name, self._clean_case_updates(updates))
         return self.case_detail(case_name)
+
+    def update_cases_meta(self, case_names: list[str],
+                          updates: dict[str, Any]) -> dict[str, Any]:
+        """Batch-update per-case metadata (currently b_version) for many cases at once."""
+        classes = {c.name for c in self.case_classes()}
+        names = [str(n) for n in (case_names or []) if str(n)]
+        if not names:
+            raise ValueError("no cases specified")
+        unknown = [n for n in names if n not in classes]
+        if unknown:
+            raise ValueError(f"unknown cases: {unknown}")
+        project = self._project()
+        if project is None:
+            raise ValueError("project workspace not available")
+        clean = self._clean_case_updates(updates)
+        project.update_case_meta_batch({n: clean for n in names})
+        return {"updated": names, "updates": clean, "cases": self.case_list()}
 
     @staticmethod
     def _case_run_summary(run: dict[str, Any], case: dict[str, Any]) -> dict[str, Any]:
@@ -1386,6 +1407,18 @@ def _make_handler(service: AgentService):
                     self._send_json({"error": str(exc)}, 400)
                     return
                 self._send_json(settings)
+                return
+            if path == "/api/cases/batch":
+                body = self._read_body()
+                try:
+                    res = service.update_cases_meta(
+                        list(body.get("cases") or []),
+                        {"b_version": body.get("b_version", "")},
+                    )
+                except ValueError as exc:
+                    self._send_json({"error": str(exc)}, 400)
+                    return
+                self._send_json(res)
                 return
             if path.startswith("/api/cases/"):
                 name = unquote(path[len("/api/cases/"):])
