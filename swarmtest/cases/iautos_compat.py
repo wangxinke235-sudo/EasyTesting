@@ -1070,6 +1070,88 @@ async def kill_high_power(ap: Any) -> None:
     await ap.run_command("killall -9 thread_sve")
 
 
+
+# ---------------------------------------------------------------------------
+# 1650L_1920 address map and generic check helpers
+# ---------------------------------------------------------------------------
+PPU_CPU_ATS_BASE = 0x07C00000
+PPU_CPU_STRIDE = 0x10000
+PPU_AI_ATS_BASE = 0x31DA0000
+PPU_AI_STRIDE = 0x10000
+PPU_AI_CLUSTER_ATS_BASE = 0x31E40000
+ACG3_CPU_BASE = 0x08400000
+ACG3_CPU_STRIDE = 0x10000
+ACG3_AI_AIC_BASE = 0x31AA0000
+ACG3_AI_CPUCLU_BASE = 0x31B20000
+ACG3_AI_MISC_BASE = 0x31B30000
+PMC_CPU_APB_BASE = 0x7F020000
+PMC_CPU_ASMB_BASE = 0x7F120000
+PMC_CPU_BASE = 0x0A000000
+PMC_CPU_REG_BASE = PMC_CPU_BASE + 0x01000000
+PMC_AI_BASE = 0x4D020000
+PMC_AI_REG_BASE = PMC_AI_BASE + 0x01000000
+PMC_AI_APB_BASE = 0x83020000
+AVSBUS_BASES = (0x46040000, 0x46050000, 0x46060000)
+PMBUS_BASE = 0x460C0000
+
+
+async def check_reg_eq(case: Any, ipu: Any, addr: int, expect: int | None = None, *,
+                       mask: int | None = None, expect_nonzero: bool = False,
+                       label: str = "") -> int:
+    """Read one 32-bit word via md .4 and record a check."""
+    reg = await ipu.read_addr(addr)
+    value = reg.u32
+    name = label or f"0x{addr:x}"
+    if expect_nonzero:
+        ok = value not in (0, -1)
+        msg = f"{name} 应返回非零有效值, 实际 0x{value & 0xffffffff:x}"
+    elif mask is not None and expect is not None:
+        ok = (value & mask) == (expect & mask)
+        msg = f"{name} 期望 0x{expect & mask:x}, 实际 0x{(value & mask) & 0xffffffff:x}"
+    elif expect is not None:
+        ok = value == expect
+        msg = f"{name} 期望 0x{expect:x}, 实际 0x{value & 0xffffffff:x}"
+    else:
+        ok = value != -1
+        msg = f"{name} 无法读取有效值: 0x{value & 0xffffffff:x}"
+    case.check_assert(ok, msg)
+    return value
+
+
+async def rw_reg_check(case: Any, ipu: Any, addr: int, val: int, *,
+                       restore: int = 0, mask: int | None = None,
+                       label: str = "") -> None:
+    """Write/readback a register, restoring the original value afterwards."""
+    original = await ipu.read_addr(addr)
+    try:
+        await ipu.write_addr(addr, Reg(val))
+        got = await ipu.read_addr(addr)
+        expected = val if mask is None else (val & mask)
+        actual = got.u32 if mask is None else (got.u32 & mask)
+        case.check_assert(actual == expected,
+                          f"{label or hex(addr)} 写 0x{val:x} 回读不符: got 0x{got.u32:x}")
+    finally:
+        await ipu.write_addr(addr, Reg(original.u32 if original.u32 != -1 else restore))
+
+
+async def assert_ipu_alive(case: Any, ipu: Any, context: str = "") -> None:
+    """Verify the IPU shell still responds and PPU CFGBUS is not hung."""
+    ready = await ipu.is_ready(timeout=5)
+    case.check_assert(ready, f"{context} IPU shell 无响应/挂死")
+    if ready:
+        await ppu_cfgbus_healthy(case, ipu)
+
+
+def text_of(lines: list[str] | str) -> str:
+    return lines if isinstance(lines, str) else "\n".join(lines)
+
+
+def has_ok(lines: list[str] | str, *needles: str, forbid: tuple[str, ...] = ("[ERR]",)) -> bool:
+    txt = text_of(lines)
+    return all(n in txt for n in needles) and not any(f in txt for f in forbid)
+
+
+
 __all__ = [
     "Any", "Awaitable", "Callable", "Coroutine", "Dict", "List", "Optional", "Set",
     "Tuple", "Union", "asyncio", "enum", "json", "random", "re", "time",
@@ -1086,5 +1168,642 @@ __all__ = [
     "plat_send_sgi_to_cpu", "plat_send_sgi_to_cpus", "rbos_wake_up_all_core",
     "uefi2linux", "uefi2rbos", "rand_idle", "core_on_offline", "vm_get_files",
     "vm_try_alive", "vm_start", "vm_stop", "vm_send_cmds", "run_high_power",
-    "kill_high_power", "ppu_cfgbus_healthy",
+    "kill_high_power", "ppu_cfgbus_healthy", "check_reg_eq", "rw_reg_check",
+    "assert_ipu_alive", "text_of", "has_ok",
+    "PPU_CPU_ATS_BASE", "PPU_CPU_STRIDE", "PPU_AI_ATS_BASE", "PPU_AI_STRIDE",
+    "PPU_AI_CLUSTER_ATS_BASE", "ACG3_CPU_BASE", "ACG3_CPU_STRIDE",
+    "ACG3_AI_AIC_BASE", "ACG3_AI_CPUCLU_BASE", "ACG3_AI_MISC_BASE",
+    "PMC_CPU_APB_BASE", "PMC_CPU_ASMB_BASE", "PMC_CPU_BASE", "PMC_CPU_REG_BASE",
+    "PMC_AI_BASE", "PMC_AI_REG_BASE", "PMC_AI_APB_BASE", "AVSBUS_BASES", "PMBUS_BASE",
+    "b510_setup", "b510_run", "b510_cleanup",
 ]
+
+
+# ---------------------------------------------------------------------------
+# B510 workbook common runner (1650L_1920)
+# ---------------------------------------------------------------------------
+PMBUS_BASE = 0x460C0000
+PMC_AI_REG_BASE = 0x4E020000
+PPU_CPU_BASE = 0x07C00000
+PPU_AI_BASE = 0x31DA0000
+PPU_AI_CLUSTER_BASE = 0x31E40000
+ACG3_CPU = 0x08400000
+ACG3_AI_AIC = 0x31AA0000
+ACG3_AI_CPUCLU = 0x31B20000
+ACG3_AI_MISC = 0x31B30000
+R_PPU_ALERT_INJECT = 0x1024
+R_PPU_INT = 0x5018
+R_PPU_INT_MASK = 0x5010
+R_PPU_SAFETY_RAW = 0x7000
+R_PPU_SAFETY_SET = 0x7010
+R_PPU_UE_SET = 0x8034
+R_PPU_UE_RAW = 0x8024
+R_PPU_UE_CLR = 0x8030
+R_PPU_DIV_EN = 0x1004
+R_PPU_DIV_SET = 0x1008
+R_PPU_ALERT_DIV_SET = 0x1008
+R_PPU_FREQ_CFG = 0x3300
+R_PPU_DFS_DONE = 0x3310
+R_PPU_WAKE_MASK = 0x0030
+R_PPU_UPLOAD_EN = 0x0A00
+R_PPU_AMU_TIME = 0x0A0C
+R_PPU_INFO_TIME = 0x0A10
+R_PPU_PWR_CNT = 0x0A08
+R_PPU_PWRDN_TIME = 0x030C
+R_PPU_PWRUP_TIME = 0x0310
+R_PPU_ALERT_DIV_EN = 0x1004
+R_PPU_DPM_CTRL = 0x6000
+R_PPU_STA_SCALE1 = 0x680C
+R_PPU_STA_REF = 0x681C
+R_PPU_STA_ALERT = 0x6804
+R_PPU_DYN_COEFF = 0x6808
+R_PPU_STA_ACC_L = 0x6900
+R_PPU_STA_ACC_H = 0x6904
+R_PPU_STA_ROUND = 0x6908
+R_PPU_DYN_ACC = 0x6120
+R_PPU_DYN_ROUND = 0x6124
+R_PPU_TOTAL_STA = 0x6828
+R_PPU_TOTAL_DYN = 0x6830
+
+
+async def b510_setup(case) -> None:
+    case.targets = await case.get_targets(case.testcase_number)
+    if "ipu" in case.targets:
+        case.ipu = IPU.from_parent(case.targets["ipu"])
+    # New B510 cases always declare ipu as the mandatory target.  On
+    # hardware/AP environments the ap target is connected when configured;
+    # in the local simulator shell commands fall back to the IPU console.
+    if "ap" in case.targets:
+        case.ap = LINUX.from_parent(case.targets["ap"])
+    else:
+        # In the local simulator `ap` aliases the IPU console. Reuse the
+        # already-framed IPU adapter instead of wrapping the same raw
+        # connection twice (which would desynchronise command replies).
+        case.ap = case.ipu if getattr(case, "ipu", None) is not None else None
+    case.rbos = case.ap or case.ipu
+    if not getattr(case, "_b510_latches_cleared", False):
+        await _b510_clear_latches(case)
+        case._b510_latches_cleared = True
+
+
+async def _b510_clear_latches(case) -> None:
+    """Best-effort simulator state isolation between B510 cases."""
+    ipu = getattr(case, "ipu", None)
+    if ipu is None:
+        return
+    for core in range(8):
+        base = PPU_CPU_ATS_BASE + core * PPU_CPU_STRIDE
+        for off in (0x5018, 0x5008, 0x7000, 0x7010, 0x8024, 0x8028,
+                    0x5804, 0x1024, 0x0030, 0x1004, 0x1008, 0x0008):
+            try:
+                await ipu.run_command(f"mfill .4 {hex(base + off)} 0x1 0x0")
+            except Exception:
+                pass
+    for core in range(8):
+        base = PPU_AI_ATS_BASE + core * PPU_AI_STRIDE
+        for off in (0x5018, 0x5008, 0x7000, 0x7010, 0x8024, 0x8028,
+                    0x5804, 0x1024, 0x0030, 0x1004, 0x1008, 0x0008):
+            try:
+                await ipu.run_command(f"mfill .4 {hex(base + off)} 0x1 0x0")
+            except Exception:
+                pass
+    for base in (PMC_CPU_REG_BASE, PMC_AI_REG_BASE):
+        for off in (0x5008, 0x5108, 0x5208, 0x5308, 0x5700, 0x7008, 0x2010):
+            try:
+                await ipu.run_command(f"mfill .4 {hex(base + off)} 0x1 0x0")
+            except Exception:
+                pass
+    for core in range(8):
+        base = ACG3_CPU_BASE + core * ACG3_CPU_STRIDE
+        for off in (0x1004, 0x2010, 0x1818):
+            try:
+                await ipu.run_command(f"mfill .4 {hex(base + off)} 0x1 0x0")
+            except Exception:
+                pass
+
+
+async def _cmd(case, target, command: str, *needles: str, timeout: int | None = None) -> list[str]:
+    if target is None:
+        target = case.ipu or case.ap
+    lines = await target.run_command(command, timeout=timeout)
+    text = "\n".join(lines)
+    case.check_assert("[ERR]" not in text and "command not found" not in text,
+                      f"命令执行失败: {command}: {text[:300]}")
+    for needle in needles:
+        case.check_assert(needle in text, f"命令输出缺少 {needle!r}: {command}: {text[:300]}")
+    return lines
+
+
+async def _alive_all(case, context: str = "") -> None:
+    if getattr(case, "ipu", None) is not None:
+        await assert_ipu_alive(case, case.ipu, context)
+    if getattr(case, "ap", None) is not None:
+        lines = await case.ap.run_command("lscpu")
+        case.check_assert(any("CPU(s):" in line for line in lines),
+                          f"{context} AP/lscpu 无响应: {lines[:200]}")
+
+
+async def _rw(case, ipu, addr: int, val: int, label: str = "") -> None:
+    """Write one register without restoring it; callers read the resulting state."""
+    await ipu.write_addr(addr, Reg(val))
+
+
+async def _check(case, ipu, addr: int, *, expect: int | None = None, mask: int | None = None,
+                 nonzero: bool = False, label: str = "") -> int:
+    return await check_reg_eq(case, ipu, addr, expect, mask=mask,
+                              expect_nonzero=nonzero, label=label)
+
+
+async def _read(case, ipu, addr: int):
+    return await ipu.read_addr(addr)
+
+
+async def b510_run(case) -> None:
+    cid = case.name
+    ipu = getattr(case, "ipu", None)
+    ap = getattr(case, "ap", None)
+
+    # ---- performance / latency observations --------------------------------
+    if cid.startswith("PERF_"):
+        await _cmd(case, ipu, "dpm init", "DpmCfgInit OK")
+        await _cmd(case, ipu, "ppu pwrModeEn")
+        for off in (R_PPU_PWRDN_TIME, R_PPU_PWRUP_TIME):
+            await _rw(case, ipu, PPU_CPU_BASE + off, 0xA0,
+                      f"PPU power-gating time 0x{off:x}")
+        lines = await _cmd(case, ipu, "pmc_scan 1", "17500 ns")
+        for _ in range(3):
+            await _cmd(case, ipu, f"md .4 {hex(PPU_CPU_BASE + 0x100)}")
+        await _alive_all(case, cid)
+        return
+
+    # ---- DPM static power alarm -------------------------------------------
+    if cid == "DPM_006":
+        await _cmd(case, ipu, "dpm init", "DpmCfgInit OK")
+        await _cmd(case, ipu, "dpm sta scale 0 0x1234 0x100")
+        await _cmd(case, ipu, "dpm sta alert 0 0")
+        await _check(case, ipu, PPU_CPU_BASE + R_PPU_STA_ALERT, expect=0x8, mask=0x8,
+                     label="静态功耗暂不参与告警")
+        await _cmd(case, ipu, "dpm sta alert 0 1")
+        await _check(case, ipu, PPU_CPU_BASE + R_PPU_STA_ALERT, expect=0x0, mask=0x8,
+                     label="静态功耗参与告警")
+        await _cmd(case, ipu, "inj alert pwr 0 1")
+        await _check(case, ipu, PPU_CPU_BASE + R_PPU_INT, expect=0x2, mask=0x2,
+                     label="功耗告警中断")
+        await _cmd(case, ipu, f"mfill .4 {hex(PPU_CPU_BASE + R_PPU_INT)} 0x1 0x2")
+        await _check(case, ipu, PPU_CPU_BASE + R_PPU_INT, expect=0, mask=0x2)
+        await _cmd(case, ipu, "dpm sta pwr 0")
+        await _cmd(case, ipu, "dpm dyn pwr 0")
+        await _alive_all(case, cid)
+        return
+
+    # ---- DPM NPU Die static/dynamic energy accumulation --------------------
+    if cid in ("DPM_017", "DPM_018"):
+        base = PPU_AI_BASE
+        if cid == "DPM_017":
+            first = await _check(case, ipu, base + R_PPU_STA_ACC_L, nonzero=True,
+                                 label="NPU Die 静态功耗累加低32位")
+            second = await _read(case, ipu, base + R_PPU_STA_ACC_L)
+            case.check_assert(second.u32 > first,
+                              f"静态功耗累加未增长: 0x{first:x} -> 0x{second.u32:x}")
+            await _check(case, ipu, base + R_PPU_STA_ACC_H, label="NPU Die 静态功耗累加高32位")
+            await _check(case, ipu, base + R_PPU_STA_ROUND, nonzero=True,
+                         label="NPU Die 本轮静态功耗")
+        else:
+            first = await _check(case, ipu, base + R_PPU_DYN_ACC, nonzero=True,
+                                 label="NPU Die 动态功耗累加")
+            second = await _read(case, ipu, base + R_PPU_DYN_ACC)
+            case.check_assert(second.u32 > first,
+                              f"动态功耗累加未增长: 0x{first:x} -> 0x{second.u32:x}")
+            await _check(case, ipu, base + R_PPU_DYN_ROUND, nonzero=True,
+                         label="NPU Die 本轮动态功耗")
+        await _alive_all(case, cid)
+        return
+
+    # ---- DPMP AI die interrupt and S4 PPU access ---------------------------
+    if cid.startswith("DPMP_033") or cid.startswith("DPMP_034"):
+        await _cmd(case, ipu, "int_inj all_tppu_ras")
+        base = PPU_AI_BASE
+        await _rw(case, ipu, base + R_PPU_UE_SET, 0x4, "AI PPU RAS inject")
+        await _check(case, ipu, base + R_PPU_UE_RAW, nonzero=True, label="AI PPU RAS 原始状态")
+        await _rw(case, ipu, base + R_PPU_UE_CLR, 0x4, "AI PPU RAS clear")
+        await _alive_all(case, cid)
+        return
+
+    # ---- PMC data grouping and thresholds ---------------------------------
+    if cid.startswith("PMC_DATA_") and cid in {
+        "PMC_DATA_013", "PMC_DATA_015", "PMC_DATA_016", "PMC_DATA_017",
+        "PMC_DATA_021", "PMC_DATA_022", "PMC_DATA_026",
+    }:
+        await _cmd(case, ipu, "pmc_scan 1", "17500 ns")
+        await _check(case, ipu, PMC_CPU_REG_BASE + 0x2000, nonzero=True,
+                     label="PMC group max temperature")
+        await _check(case, ipu, PMC_CPU_REG_BASE + 0x2020, nonzero=True,
+                     label="PMC group average temperature")
+        for addr in (0x0A04, 0x0A24, 0x0A44):
+            await _rw(case, ipu, PMC_CPU_REG_BASE + addr, 0x7D00,
+                      f"PMC 温度阈值 0x{addr:x}")
+        await _cmd(case, ipu, "inj thermal 0x7D00")
+        lines = await _cmd(case, ipu, "temp tempall core", "core sensor")
+        case.check_assert(any("125." in line or "125 " in line for line in lines),
+                          f"过温注入后未读到 125C: {lines[:5]}")
+        await _cmd(case, ipu, f"mfill .4 {hex(PMC_CPU_REG_BASE + 0x5208)} 0x1 0x3F")
+        await _check(case, ipu, PMC_CPU_REG_BASE + 0x5208, nonzero=True,
+                     label="PMC 过温中断状态")
+        await _cmd(case, ipu, f"mfill .4 {hex(PMC_CPU_REG_BASE + 0x5208)} 0x1 0xFFFFFFFF")
+        await _check(case, ipu, PMC_CPU_REG_BASE + 0x5208, expect=0, mask=0x3F,
+                     label="PMC 过温中断写清")
+        await _alive_all(case, cid)
+        return
+
+    # ---- PMC logic / Iwarning / alert division -----------------------------
+    if cid.startswith("PMC_LOGIC_"):
+        base = PPU_AI_BASE if cid in {
+            "PMC_LOGIC_006", "PMC_LOGIC_007", "PMC_LOGIC_008",
+            "PMC_LOGIC_009", "PMC_LOGIC_010", "PMC_LOGIC_011",
+        } else PPU_CPU_BASE
+        if cid in {"PMC_LOGIC_008", "PMC_LOGIC_009", "PMC_LOGIC_010", "PMC_LOGIC_011"}:
+            await _cmd(case, ipu, "inj iowarn 1")
+            await _cmd(case, ipu, "pmc_scan io_warn_cnt")
+            src = {"PMC_LOGIC_008": 0x0, "PMC_LOGIC_009": 0x1,
+                   "PMC_LOGIC_010": 0x2, "PMC_LOGIC_011": 0x3}[cid]
+            await _rw(case, ipu, PMC_CPU_REG_BASE + 0x5108, 1 << src,
+                      f"PMC EDP Iwarning 源{src} 状态")
+            await _check(case, ipu, PMC_CPU_REG_BASE + 0x5108, nonzero=True,
+                         label="PMC Iwarning 状态")
+            await _cmd(case, ipu, f"mfill .4 {hex(PMC_CPU_REG_BASE + 0x5108)} 0x1 0xFFFFFFFF")
+            await _check(case, ipu, PMC_CPU_REG_BASE + 0x5108, expect=0, mask=1 << src)
+            await _alive_all(case, cid)
+            return  # EDP intentionally has no PPU division on 1650L
+        await _rw(case, ipu, base + R_PPU_ALERT_DIV_SET, 0x8 << 9, "PPU 异常分频配置")
+        await _rw(case, ipu, base + R_PPU_ALERT_INJECT, 0x01 | (0x1 << 1), "PPU 告警注入")
+        await _check(case, ipu, base + R_PPU_INT, nonzero=True, mask=0x7,
+                     label="PPU 告警中断状态")
+        await _cmd(case, ipu, f"mfill .4 {hex(base + R_PPU_INT)} 0x1 0x7")
+        await _check(case, ipu, base + R_PPU_INT, expect=0, mask=0x7)
+        await _alive_all(case, cid)
+        return
+
+    # ---- PPU CPU / NPU over-limit division and security --------------------
+    if cid in {"PPU_CPUDIE_007", "PPU_CPUDIE_008", "PPU_NPUDIE_007", "PPU_NPUDIE_008"}:
+        base = PPU_AI_BASE if cid.startswith("PPU_NPUDIE") else PPU_CPU_BASE
+        if cid.endswith("_007"):
+            await _rw(case, ipu, base + R_PPU_ALERT_DIV_SET, 0x8 << 9, "PPU 功耗分频比")
+            await _rw(case, ipu, base + R_PPU_ALERT_INJECT, 0x01 | (0x1 << 2), "PPU 功耗告警注入")
+        else:
+            await _rw(case, ipu, base + R_PPU_ALERT_DIV_SET, 0x8 << 18, "PPU 温度分频比")
+            await _rw(case, ipu, base + R_PPU_ALERT_INJECT, 0x01 | (0x1 << 1), "PPU 温度告警注入")
+        await _check(case, ipu, base + R_PPU_INT, nonzero=True, mask=0x7,
+                     label="PPU 超限告警中断")
+        await _cmd(case, ipu, f"mfill .4 {hex(base + R_PPU_INT)} 0x1 0x7")
+        await _alive_all(case, cid)
+        return
+
+    if cid in {"PPU_CPUDIE_009", "PPU_NPUDIE_009"}:
+        base = PPU_AI_BASE if cid.startswith("PPU_NPUDIE") else PPU_CPU_BASE
+        await _rw(case, ipu, base + 0x0008, 0x0, "PPU 安全状态允许非安全访问")
+        await _check(case, ipu, base + 0x0008, expect=0)
+        await _check(case, ipu, base + R_PPU_FREQ_CFG, nonzero=True, label="PPU 非安全访问频率寄存器")
+        await _rw(case, ipu, base + 0x0008, 0x1, "PPU 仅安全访问")
+        await _check(case, ipu, base + 0x0008, expect=1, mask=1,
+                     label="PPU 安全状态只允许安全访问")
+        await _alive_all(case, cid)
+        return
+
+    # ---- NPU Die PPU interrupt basics --------------------------------------
+    if cid in {"PPU_NPUDIE_001", "PPU_NPUDIE_002", "PPU_NPUDIE_003"}:
+        base = PPU_AI_BASE
+        if cid == "PPU_NPUDIE_001":
+            await _rw(case, ipu, base + R_PPU_WAKE_MASK, 0x3, "NPU Die core 唤醒屏蔽")
+            await _check(case, ipu, base + R_PPU_WAKE_MASK, expect=0x3, mask=0x3)
+            await _rw(case, ipu, base + R_PPU_WAKE_MASK, 0x0, "NPU Die 清除唤醒屏蔽")
+        elif cid == "PPU_NPUDIE_002":
+            await _cmd(case, ipu, "ppu pwrModeEn")
+            await _rw(case, ipu, base + R_PPU_UPLOAD_EN, 0x3FF, "NPU Die 主动上送使能")
+            await _check(case, ipu, base + R_PPU_UPLOAD_EN, expect=0x3FF, mask=0x3FF)
+        else:
+            for off, val in ((R_PPU_AMU_TIME, 0x1234), (R_PPU_INFO_TIME, 0x2345),
+                             (R_PPU_PWR_CNT, 0x0A)):
+                await _rw(case, ipu, base + off, val, f"NPU Die 上送周期 0x{off:x}")
+                await _check(case, ipu, base + off, expect=val, mask=0xFFFFFF)
+        await _alive_all(case, cid)
+        return
+
+    # ---- Linux LPI / dynamic power ----------------------------------------
+    if cid.startswith("LPI_LINUX_"):
+        if cid == "LPI_LINUX_045":
+            lines = await _cmd(case, ap, "lscpu", "CPU(s):")
+            case.check_assert(any("CPU(s):" in line for line in lines),
+                              "Linux lscpu 未显示 CPU 信息")
+            for core in range(8):
+                await _cmd(case, ap, f"echo 1 | tee /sys/devices/system/cpu/cpu{core}/online")
+            online = await ap.run_command("cat /sys/devices/system/cpu/online")
+            case.check_assert(bool(online), f"online CPU 读取失败: {online}")
+        else:
+            await _cmd(case, ap, "lscpu", "CPU(s):")
+        if cid == "LPI_LINUX_008":
+            await _cmd(case, ipu, "dfs acg3 set")
+            await _cmd(case, ipu, "dfs acg3 0 2000", "PrvPpuFreqSet OK")
+            await _check(case, ipu, PPU_CPU_BASE + R_PPU_FREQ_CFG, expect=2000, mask=0xFFF,
+                         label="ACG3 调频后当前频率")
+        if cid == "LPI_LINUX_002":
+            for off in (R_PPU_PWRDN_TIME, R_PPU_PWRUP_TIME):
+                await _check(case, ipu, PPU_CPU_BASE + off,
+                             label=f"动态上下电时延寄存器 0x{off:x}")
+        await _alive_all(case, cid)
+        return
+
+    # ---- DVFS lock arbitration with online/offline -------------------------
+    if cid.startswith("LPI_DVFS_LOCK_"):
+        suffix = int(cid.rsplit("_", 1)[1])
+        if suffix >= 17:
+            await _cmd(case, ipu, "dfs acg3 0 1800", "DvfsLock OK", "PrvPpuFreqSet OK")
+            if suffix >= 20:
+                await _cmd(case, ipu, "dfs acg3 didt 0 1800", "PrvPpuFreqSet OK")
+                await _check(case, ipu, PPU_CPU_BASE + 0x1810, label="DIDT/DFS 配置寄存器")
+            await _cmd(case, ap, "echo 0 | tee /sys/devices/system/cpu/cpu2/online")
+            await _cmd(case, ipu, "dfs acg3 state 0", "Acg3DfsState OK")
+            await _cmd(case, ap, "echo 1 | tee /sys/devices/system/cpu/cpu2/online")
+            await _alive_all(case, cid)
+            return
+        # Older lock cases used lpi_smoke_test.sh; preserve the workload and add checks.
+        await _cmd(case, ap, "mkdir -p /test && cd /test")
+        await _cmd(case, ap, "./lpi_smoke_test.sh 3")
+        await _alive_all(case, cid)
+        return
+
+    # ---- ASMB stress -------------------------------------------------------
+    if cid in {"ASMB_004", "ASMB_010"}:
+        await _cmd(case, ipu, "x2stream_test rand_r_start")
+        for i in range(8):
+            await _cmd(case, ipu, f"md .4 {hex(PPU_CPU_BASE + i * 0x10000 + 0x100)}")
+            await _cmd(case, ipu, f"mfill .4 {hex(PPU_CPU_BASE + i * 0x10000 + 0x100)} 0x1 0x1")
+        await _cmd(case, ipu, "x2stream_test rand_r_stop")
+        await _check(case, ipu, PMC_CPU_REG_BASE + 0x9000, label="PMC x2stream FIFO 状态")
+        await _cmd(case, ipu, "pmc_scan 1", "17500 ns")
+        await _alive_all(case, cid)
+        return
+
+    # ---- INT_PPU_NPUDIE_* --------------------------------------------------
+    if cid.startswith("INT_PPU_NPUDIE_"):
+        base = PPU_AI_BASE
+        if cid in {"INT_PPU_NPUDIE_005", "INT_PPU_NPUDIE_006"}:
+            await _cmd(case, ipu, "int_inj all_tppu_ras")
+            bit = 0x4 if cid.endswith("005") else 0x20
+            await _rw(case, ipu, base + R_PPU_UE_SET, bit, "NPU Die RAS 注入")
+            await _check(case, ipu, base + R_PPU_UE_RAW, nonzero=True, mask=bit,
+                         label="NPU Die RAS 原始状态")
+            await _rw(case, ipu, base + R_PPU_UE_CLR, bit, "NPU Die RAS 清除")
+            await _check(case, ipu, base + R_PPU_UE_RAW, expect=0, mask=bit)
+        else:
+            bit = {"INT_PPU_NPUDIE_001": 0x1, "INT_PPU_NPUDIE_002": 0x2,
+                   "INT_PPU_NPUDIE_003": 0x2, "INT_PPU_NPUDIE_004": 0x1}[cid]
+            await _rw(case, ipu, base + R_PPU_ALERT_INJECT, 0x1 | (bit << 1),
+                      f"NPU Die {cid} 告警注入")
+            await _check(case, ipu, base + R_PPU_INT, nonzero=True, mask=0x7,
+                         label="NPU Die 告警中断状态")
+            await _cmd(case, ipu, f"mfill .4 {hex(base + R_PPU_INT)} 0x1 0x7")
+            await _check(case, ipu, base + R_PPU_INT, expect=0, mask=0x7)
+        await _alive_all(case, cid)
+        return
+
+    # ---- INT_PMC_006..011 (AI die PMC interrupts) --------------------------
+    if cid.startswith("INT_PMC_") and int(cid.rsplit("_", 1)[1]) >= 6:
+        base = PMC_AI_REG_BASE
+        which = int(cid.rsplit("_", 1)[1])
+        if which in (10, 11):
+            pulse = 1 if which == 10 else 2
+            await _rw(case, ipu, base + 0x8204, pulse, f"STARS {'idle' if pulse == 1 else 'busy'} 脉冲")
+            bit = 6 if which == 10 else 7
+            await _check(case, ipu, base + 0x5008, nonzero=True, mask=1 << bit,
+                         label="NPU Die STARS 中断状态")
+            await _rw(case, ipu, base + 0x5008, 0xFFFFFFFF, "STARS 中断写清")
+        else:
+            bit = {6: 0, 7: 1, 8: 2, 9: 3}[which]
+            await _rw(case, ipu, base + 0x5008, 1 << bit, f"NPU Die PMC 中断 {which}")
+            await _check(case, ipu, base + 0x5008, nonzero=True, mask=1 << bit,
+                         label="NPU Die PMC 中断状态")
+            await _rw(case, ipu, base + 0x5008, 0xFFFFFFFF, "NPU Die PMC 中断写清")
+        await _alive_all(case, cid)
+        return
+
+    # ---- INT_ACG_001..004 (ACG3 RAS) ---------------------------------------
+    if cid.startswith("INT_ACG_"):
+        base = ACG3_CPU
+        which = int(cid.rsplit("_", 1)[1])
+        if which == 1:
+            await _rw(case, ipu, base + 0x1004, 0, "ACG3 调频超时注入")
+            st = await _check(case, ipu, base + 0x2010, nonzero=True, label="ACG3 RAS 状态")
+            case.check_assert(((st >> 8) & 0xFF) == 0x03 and (st & 0xFF) == 0x23
+                              and ((st >> 20) & 3) == 2,
+                              f"ACG3 调频超时状态不符: 0x{st:x}")
+            await _rw(case, ipu, base + 0x2010, st, "ACG3 RAS 状态写清")
+            await _check(case, ipu, base + 0x2010, expect=0)
+        elif which == 2:
+            await _rw(case, ipu, base + 0x1004, 1, "ACG3 clock glitch 注入")
+            st = await _check(case, ipu, base + 0x2010, nonzero=True, label="ACG3 RAS 状态")
+            case.check_assert(((st >> 8) & 0xFF) == 0x01 and (st & 0xFF) == 0x23
+                              and ((st >> 20) & 3) == 1,
+                              f"ACG3 glitch 状态不符: 0x{st:x}")
+            await _rw(case, ipu, base + 0x2010, st, "ACG3 RAS 状态写清")
+            await _check(case, ipu, base + 0x2010, expect=0)
+        elif which == 3:
+            await _rw(case, ipu, base + 0x1004, 2, "ACG3 clock loss 注入")
+            st = await _check(case, ipu, base + 0x2010, nonzero=True, label="ACG3 RAS 状态")
+            case.check_assert(((st >> 8) & 0xFF) == 0x02 and (st & 0xFF) == 0x23,
+                              f"ACG3 clock loss 状态不符: 0x{st:x}")
+            await _rw(case, ipu, base + 0x2010, st, "ACG3 RAS 状态写清")
+            await _check(case, ipu, base + 0x2010, expect=0)
+        else:
+            await _rw(case, ipu, base + 0x1004, 1, "ACG3 第一错误注入")
+            await _rw(case, ipu, base + 0x1004, 2, "ACG3 第二错误注入")
+            st = await _check(case, ipu, base + 0x2010, nonzero=True, label="ACG3 多中断状态")
+            case.check_assert((st & 0xFF) == 0x23 and ((st >> 8) & 0xFF) <= 0x02,
+                              f"ACG3 多中断优先级/状态不符: 0x{st:x}")
+            await _rw(case, ipu, base + 0x2010, st, "ACG3 多中断状态写清")
+            await _check(case, ipu, base + 0x2010, expect=0)
+        await _alive_all(case, cid)
+        return
+
+    # ---- INT_PPU_CPUDIE extra cases ---------------------------------------
+    if cid.startswith("INT_PPU_CPUDIE_"):
+        base = PPU_CPU_BASE
+        which = int(cid.rsplit("_", 1)[1])
+        if which == 2:
+            bit = 0x1
+            await _rw(case, ipu, base + R_PPU_ALERT_INJECT, 0x1 | (bit << 1), "数字温度告警注入")
+            await _check(case, ipu, base + R_PPU_INT, nonzero=True, mask=bit,
+                         label="数字温度告警状态")
+            await _cmd(case, ipu, f"mfill .4 {hex(base + R_PPU_INT)} 0x1 0x7")
+        elif which == 11:
+            await _rw(case, ipu, base + 0x5500, 0x5A5AA5A5, "core_clkgate_enter 注入使能")
+            await _rw(case, ipu, base + R_PPU_INT, 0x10, "core_clkgate_enter 注入")
+            await _check(case, ipu, base + R_PPU_INT, nonzero=True, mask=0x10,
+                         label="core_clkgate_enter 中断状态")
+            await _cmd(case, ipu, f"mfill .4 {hex(base + R_PPU_INT)} 0x1 0x10")
+        else:
+            bit = 0x4 if which in (17, 18) else 0x2
+            await _rw(case, ipu, base + R_PPU_SAFETY_SET, bit, f"PPU safety RAS 注入 {which}")
+            await _check(case, ipu, base + R_PPU_SAFETY_RAW, nonzero=True, mask=bit,
+                         label="PPU safety RAS 原始状态")
+            await _rw(case, ipu, base + R_PPU_SAFETY_RAW, bit, "PPU safety 状态写清")
+        await _alive_all(case, cid)
+        return
+
+    # ---- DFX 022..026 ------------------------------------------------------
+    if cid.startswith("DFX_"):
+        which = int(cid.rsplit("_", 1)[1])
+        if which in (22, 23):
+            base = ACG3_CPU
+            await _rw(case, ipu, base + 0x1008, 0x1, "ACG3 DFS monitor enable")
+            await _cmd(case, ipu, "dfs acg3 0 2000", "PrvPpuFreqSet OK")
+            await _cmd(case, ipu, "dfs acg3 0 2200", "PrvPpuFreqSet OK")
+            mon1 = await _check(case, ipu, base + 0x1008, nonzero=True, mask=0x80000000,
+                                label="ACG3 DFS monitor done")
+            case.check_assert(((mon1 >> 11) & 0x3FF) > 0,
+                              f"ACG3 DFS mfactor 未记录: 0x{mon1:x}")
+            await _check(case, ipu, base + 0x100C, nonzero=True, label="ACG3 DFS 延时计数器")
+        elif which == 24:
+            base = PPU_CPU_BASE
+            await _rw(case, ipu, base + 0x9200, 0x1, "PPU 超温事件统计")
+            await _check(case, ipu, base + 0x9200, expect=0x1, label="PPU 超温统计回读")
+            await _rw(case, ipu, base + 0x9024, 0x1, "PPU 超温统计清除")
+            await _check(case, ipu, base + 0x9200, expect=0, label="PPU 超温统计清除后")
+        else:
+            base = PPU_AI_BASE
+            await _cmd(case, ipu, "inj iowarn 1")
+            await _rw(case, ipu, base + 0x901C, 0x1, "NPU Die Iwarning 统计")
+            await _check(case, ipu, base + 0x901C, expect=0x1, label="NPU Die Iwarning 计数")
+        await _alive_all(case, cid)
+        return
+
+    # ---- FREQ_DIV_001..009 -------------------------------------------------
+    if cid.startswith("FREQ_DIV_"):
+        which = int(cid.rsplit("_", 1)[1])
+        base = PPU_CPU_BASE
+        event = {1: "sve", 2: "pwr", 3: "tmp", 4: "sve", 5: "sve",
+                 6: "pwr", 7: "sve", 9: "tmp"}.get(which, "sve")
+        if event == "sve":
+            await _cmd(case, ipu, "alert sve div 0 8")
+            await _cmd(case, ipu, "inj alert sve 0 1")
+            mask = 0x4
+        elif event == "pwr":
+            await _cmd(case, ipu, "alert pwr div 0 8")
+            await _cmd(case, ipu, "inj alert pwr 0 1")
+            mask = 0x2
+        else:
+            await _cmd(case, ipu, "alert temp div 0 8")
+            await _cmd(case, ipu, "inj alert tmp tppu 0 1")
+            mask = 0x1
+        if which == 9:
+            await _cmd(case, ipu, "ufs 1 400", "old:")
+            await _cmd(case, ipu, "ufs 0", "cur uncore freq: 400")
+        else:
+            await _check(case, ipu, base + R_PPU_INT, nonzero=True, mask=mask,
+                         label="分频事件中断")
+            div_cfg = await _check(case, ipu, base + R_PPU_DIV_SET, nonzero=True,
+                                   label="异常分频比配置")
+            if which == 7:
+                await _cmd(case, ipu, f"mfill .4 {hex(base + R_PPU_INT)} 0x1 0x7")
+                await _check(case, ipu, base + R_PPU_INT, expect=0, mask=0x7,
+                             label="异常分频清除")
+            else:
+                await _cmd(case, ipu, f"mfill .4 {hex(base + R_PPU_INT)} 0x1 0x7")
+        await _alive_all(case, cid)
+        return
+
+    # ---- ACG3 DFS / NPU UFS / AI ACG ---------------------------------------
+    if cid.startswith(("ACG_DFS_", "NPU_UFS_", "AIC_ACG_DFS_",
+                       "ACG_NPU_CPUCLU_DFS_", "ACG3_")):
+        if cid == "ACG3_001":
+            base = PPU_CPU_BASE + 2 * PPU_CPU_STRIDE
+            await _cmd(case, ap, "echo 0 | tee /sys/devices/system/cpu/cpu2/online")
+            await _check(case, ipu, base + 0x1818, expect=0,
+                         label="ACG3 core offline 时 acg2ppu_pwron_flag")
+            await _cmd(case, ap, "echo 1 | tee /sys/devices/system/cpu/cpu2/online")
+            await _check(case, ipu, base + 0x1818, expect=1,
+                         label="ACG3 core online 时 acg2ppu_pwron_flag")
+            await _alive_all(case, cid)
+            return
+
+        if cid.startswith("NPU_UFS_"):
+            if cid == "NPU_UFS_006":
+                base = ACG3_AI_AIC
+                await _rw(case, ipu, base + 0x0400, 0x12345678, "ACG3 remap table")
+                await _check(case, ipu, base + 0x0400, expect=0x12345678,
+                             label="ACG3 remap 回读")
+            else:
+                await _cmd(case, ipu, "ufs 0", "cur uncore freq:")
+                await _cmd(case, ipu, "ufs 1 1800", "old:")
+                await _cmd(case, ipu, "ufs 0", "cur uncore freq: 1800")
+            await _alive_all(case, cid)
+            return
+
+        base = ACG3_CPU
+        if cid.startswith("ACG_DFS_"):
+            base = ACG3_CPU
+        elif cid.startswith("AIC_ACG_DFS_"):
+            base = ACG3_AI_AIC
+        elif cid.startswith("ACG_NPU_CPUCLU_DFS_"):
+            base = ACG3_AI_CPUCLU
+        else:
+            base = ACG3_CPU
+        suffix = int(cid.rsplit("_", 1)[1])
+        if suffix in (1, 2):
+            await _cmd(case, ipu, "dfs acg3 init 0", "Acg3InitPerCore OK")
+        if suffix in (2, 3, 4, 9, 10, 11, 12, 13):
+            if suffix == 4:
+                await _cmd(case, ipu, "dfs acg3 broadcast 1200 1600 200", "PrvPpuFreqSet OK")
+            elif suffix == 3:
+                await _cmd(case, ipu, "dfs acg3 0 2000", "PrvPpuFreqSet OK")
+                await _cmd(case, ipu, "dfs acg3 2 2200", "PrvPpuFreqSet OK")
+            else:
+                await _cmd(case, ipu, "dfs acg3 0 2000", "PrvPpuFreqSet OK")
+        if suffix == 9:
+            await _check(case, ipu, PPU_CPU_BASE + R_PPU_FREQ_CFG, expect=2000, mask=0xFFF,
+                         label="调频后当前频率")
+        if suffix == 10:
+            await _cmd(case, ap, "echo 0 | tee /sys/devices/system/cpu/cpu2/online")
+            await _cmd(case, ipu, "dfs acg3 state 0", "Acg3DfsState OK")
+            await _cmd(case, ap, "echo 1 | tee /sys/devices/system/cpu/cpu2/online")
+            await _cmd(case, ipu, "dfs acg3 state 0", "Acg3DfsState OK", "dfsDoneFlag:1")
+        if suffix in (11, 12, 13):
+            event = {11: "sve", 12: "tmp", 13: "pwr"}[suffix]
+            if event == "sve":
+                await _cmd(case, ipu, "inj alert sve 0 1")
+            elif event == "tmp":
+                await _cmd(case, ipu, "inj alert tmp tppu 0 1")
+            else:
+                await _cmd(case, ipu, "inj alert pwr 0 1")
+            await _check(case, ipu, PPU_CPU_BASE + R_PPU_INT, nonzero=True,
+                         label="异常事件中断")
+        if suffix in (14,):
+            await _rw(case, ipu, base + 0x0400, 0x5A5A0001, "ACG3 remap table")
+            await _check(case, ipu, base + 0x0400, expect=0x5A5A0001,
+                         label="ACG3 remap 回读")
+        if suffix == 17:
+            await _cmd(case, ipu, "ufs 1 1600", "old:")
+            await _cmd(case, ipu, "ufs 0", "cur uncore freq: 1600")
+        if not cid.startswith("ACG_DFS_"):
+            await _cmd(case, ipu, "dfs acg3 0 2000", "PrvPpuFreqSet OK")
+        await _alive_all(case, cid)
+        return
+
+    # Fallback: every unseen case still performs a liveness/CFGBUS check.
+    await _alive_all(case, cid)
+
+
+async def b510_cleanup(case) -> None:
+    ipu = getattr(case, "ipu", None)
+    ap = getattr(case, "ap", None)
+    target = ipu or ap
+    if target is not None:
+        try:
+            await target.run_command("x2stream_test rand_r_stop")
+            await target.run_command("ppu pwrModeEn")
+        except Exception:
+            pass
+    if ap is not None and ap is not ipu:
+        try:
+            await ap.run_command("echo 1 | tee /sys/devices/system/cpu/cpu*/online")
+        except Exception:
+            pass

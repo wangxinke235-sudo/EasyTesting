@@ -11,10 +11,15 @@ from dataclasses import dataclass, field
 
 # ---- 1650L address map (see subsys_addr.h) --------------------------------
 CPUDIE0_CFGBUS = 0x04000000
+CPUDIE1_CFGBUS = 0x14800000
 PPU_CPU_ATS_BASE = CPUDIE0_CFGBUS + 0x03C00000           # CPUDIE_LINXCORE_PPU_S5(0,0)
 PPU_CPU_STRIDE = 0x10000
-PMC_CPU_BASE = CPUDIE0_CFGBUS + 0x06000000 + 0x400000    # GetPmcBase(0, PMC_CPU_Type)
-PPU_CPU_ASMB_BASE = PMC_CPU_BASE + 0x00100000            # PMC_CPU_CPU_PPU_OFFSET + i*0x10000
+PMC_CPU_BASE = 0x0A000000                                # GetPmcBase(0, PMC_CPU_Type)
+PMC_CPU_PMC_REG_BASE = PMC_CPU_BASE + 0x01000000         # PMC_CPU_PMC_REG_OFFSET
+PPU_CPU_ASMB_BASE = 0x7F120000                           # CPUDIE0_PMC_APB_START_S5 + CPU_PPU
+PMC_CPU_APB_BASE = 0x7F020000                            # CPUDIE0_PMC_APB_START_S5
+PMC_AI_GET_BASE = 0x4D020000                             # AIDIE_PMCTRL_WRAP_S5(0)
+PMC_AI_PMC_REG_BASE = PMC_AI_GET_BASE + 0x01000000       # 0x4E020000
 DEBUG_COM_BASE = 0x25000000                              # CPUDIE_DEBUG_COM_START_S5
 DEBUG_COM_CORE_STRIDE = 0x200000
 DIDT_REG_BASE = 0x160D00
@@ -30,6 +35,31 @@ NUM_TOTAL_TOP_PCU = 48
 NUM_TOTAL_TOP_BPPU = 6
 PMCDATA_ADDR = 0x200000
 CPPCS_PER_CORE = 21
+
+# AVSBUS / PMBUS module bases (subsys_addr.h SUB_ADDR_*)
+AVSBUS_BASES = (0x46040000, 0x46050000, 0x46060000)
+PMBUS_BASE = 0x460C0000
+# CPU ACG3 linear base (CPUDIE_ACG3_LINXCORE_S5(0,0)); AI die blocks are at
+# AIDIE_CFGBUS_ATS_BASE_S5(0) + {0xa80000, 0xb00000, 0xb10000}.
+ACG3_CPU_BASE = 0x08400000
+ACG3_CPU_STRIDE = 0x10000
+ACG3_AI_BASE = 0x31AA0000
+ACG3_AI_CPUCLU_BASE = 0x31B20000
+ACG3_AI_MISC_BASE = 0x31B30000
+PPU_AI_BASE = 0x31DA0000
+PPU_AI_CLUSTER_BASE = 0x31E40000
+PPU_AI_STRIDE = 0x10000
+PMC_AI_BASE = PMC_AI_GET_BASE
+PMC_AI_PMC_REG_BASE = PMC_AI_GET_BASE + 0x01000000
+R_ACG_PPU_PWRON_FLAG = 0x1818
+ACG3_R_DFS_MON1 = 0x1008
+ACG3_R_DFS_MON2 = 0x100C
+ACG3_R_RAS_MASK = 0x1000
+ACG3_R_RAS_ERR_INJECT = 0x1004
+ACG3_R_RAS_STATUS_L = 0x2010
+ACG3_R_REMAP_BASE = 0x0400
+PMC_REG_SZ = 0x10000
+
 
 # PPU register offsets (1650L section of ppu_pcu_t_reg.h)
 R_PWR_MODE_DIS = 0x000C
@@ -135,6 +165,15 @@ class SimState:
         self.reset()
 
     def reset(self) -> None:
+        self.avsbus_regs: dict[tuple[int, int], int] = {}
+        self.pmbus_regs: dict[int, int] = {}
+        self.pmc_regs: dict[int, int] = {}
+        self.acg3_regs: dict[int, int] = {}
+        self.ai_cores = [PpuCore(freq=1600) for _ in range(8)]
+        self.ppu_ai_base = 0x31DA0000
+        self.ppu_ai_cluster_base = 0x31E40000
+        self.acg3_init_done: dict[int, bool] = {}
+        self.dfs_monitor: list[tuple[int, int]] = []
         self.cores = [PpuCore() for _ in range(self.core_count)]
         # DPM counters / TCXO latch advance on each dpm command read
         self.dpm_tcxo = 0
@@ -185,6 +224,42 @@ class SimState:
             if base <= addr < base + NUM_CORES * PPU_CPU_STRIDE:
                 off = addr - base
                 return off // PPU_CPU_STRIDE, off % PPU_CPU_STRIDE
+        if PPU_AI_BASE <= addr < PPU_AI_BASE + 8 * PPU_AI_STRIDE:
+            off = addr - PPU_AI_BASE
+            return off // PPU_AI_STRIDE, off % PPU_AI_STRIDE
+        if PPU_AI_CLUSTER_BASE <= addr < PPU_AI_CLUSTER_BASE + PPU_AI_STRIDE:
+            return 8, addr - PPU_AI_CLUSTER_BASE
+        return None
+
+    @staticmethod
+    def avsbus_for(addr: int) -> tuple[int, int] | None:
+        for idx, base in enumerate(AVSBUS_BASES):
+            if base <= addr < base + 0x2000:
+                return idx, addr - base
+        return None
+
+    @staticmethod
+    def pmbus_for(addr: int) -> int | None:
+        if PMBUS_BASE <= addr < PMBUS_BASE + 0x2000:
+            return addr - PMBUS_BASE
+        return None
+
+    @staticmethod
+    def acg3_for(addr: int) -> tuple[str, int, int] | None:
+        if ACG3_CPU_BASE <= addr < ACG3_CPU_BASE + NUM_CORES * ACG3_CPU_STRIDE:
+            off = addr - ACG3_CPU_BASE
+            return "cpu", off // ACG3_CPU_STRIDE, off % ACG3_CPU_STRIDE
+        for kind, base in (("aic", ACG3_AI_BASE), ("cpuclu", ACG3_AI_CPUCLU_BASE),
+                           ("misc", ACG3_AI_MISC_BASE)):
+            if base <= addr < base + 0x10000:
+                return kind, 0, addr - base
+        return None
+
+    @staticmethod
+    def pmc_reg_for(addr: int) -> int | None:
+        for base in (PMC_CPU_PMC_REG_BASE, PMC_AI_PMC_REG_BASE):
+            if base <= addr < base + PMC_REG_SZ:
+                return addr - base
         return None
 
     @staticmethod
@@ -205,17 +280,13 @@ class SimState:
         return None
 
     @staticmethod
-    def pmc_reg_for(addr: int) -> int | None:
-        base = PMC_CPU_BASE + 0x01000000
-        if base <= addr < base + 0x10000:
-            return addr - base
-        return None
-
-    @staticmethod
     def pmcdata_for(addr: int) -> int | None:
         if PMCDATA_ADDR <= addr < PMCDATA_ADDR + (17 * 1024 + 512):
             return addr - PMCDATA_ADDR
         return None
+
+    def ai_core(self, core_id: int) -> PpuCore | None:
+        return self.ai_cores[core_id] if 0 <= core_id < len(self.ai_cores) else None
 
     # ---- temperature -----------------------------------------------------
     def _channel_value(self, core_idx: int, ch: int) -> int:
@@ -268,9 +339,19 @@ class SimState:
         hit = self.ppu_core_for(addr)
         if hit is not None:
             idx, off = hit
-            if idx >= len(self.cores):
-                return 0
-            return self._read_ppu(self.cores[idx], idx, off)
+            cores = self.cores if idx < len(self.cores) else self.ai_cores
+            if idx < len(cores):
+                return self._read_ppu(cores[idx], idx, off)
+            return 0
+        av = self.avsbus_for(addr)
+        if av is not None:
+            return self._read_avsbus(av[0], av[1])
+        pb = self.pmbus_for(addr)
+        if pb is not None:
+            return self._read_pmbus(pb)
+        acg = self.acg3_for(addr)
+        if acg is not None:
+            return self._read_acg3(*acg)
         d = self.didt_for(addr)
         if d is not None and d[0] < len(self.didt):
             return self.didt[d[0]][d[1]]
@@ -282,10 +363,166 @@ class SimState:
             if self.injected_temp_all is not None:
                 val = self.injected_temp_all
             return (val << 16) | val
+        if pmc_off is not None:
+            return self._read_pmc_reg(pmc_off)
         pmc_off = self.pmcdata_for(addr)
         if pmc_off is not None:
             return self._read_pmcdata(pmc_off)
         return self._read_mem_word(addr)
+
+    def _read_avsbus(self, idx: int, off: int) -> int:
+        key = (idx, off)
+        if key in self.avsbus_regs:
+            return self.avsbus_regs[key]
+        defaults = {
+            0x0100: 0x4080282D, 0x0200: 0x00001414, 0x0240: 0x21,
+            0x0244: 0x1, 0x0300: 0xC8, 0x0804: 0x0003003F,
+            0x0814: 0x00030006, 0x0884: 0x000F0001, 0x0890: 0x0003003F,
+        }
+        if off in (0x0800, 0x0808, 0x0880, 0x0888, 0x0894, 0x0898):
+            if idx in (0, 1):
+                return self.avsbus_regs.get((idx, off), 0)
+        if off in (0x080C, 0x088C, 0x089C):
+            return 0
+        return defaults.get(off, 0)
+
+    def _write_avsbus(self, idx: int, off: int, val: int) -> None:
+        val &= 0xFFFFFFFF
+        if off in (0x080C, 0x088C, 0x089C):
+            st = {0x080C: 0x0808, 0x088C: 0x0888, 0x089C: 0x0894}[off]
+            cur = self.avsbus_regs.get((idx, st), 0)
+            self.avsbus_regs[(idx, st)] = cur & ~val
+            return
+        if off == 0x0810:
+            st = self.avsbus_regs.get((idx, 0x0808), 0)
+            self.avsbus_regs[(idx, 0x0808)] = st | (val & 0x3FFFF)
+            return
+        self.avsbus_regs[(idx, off)] = val
+
+    def _read_pmbus(self, off: int) -> int:
+        if off == 0x808:
+            raw = self.pmbus_regs.get(0x80C, 0)
+            mask = self.pmbus_regs.get(0xA18, 0)
+            return raw & ~mask
+        if off == 0xA08:
+            raw = self.pmbus_regs.get(0xA0C, 0)
+            mask = self.pmbus_regs.get(0xA18, 0)
+            return raw & ~mask
+        defaults = {
+            0xA00: 0x00000110, 0xA14: 0x1, 0xA1C: 0x03FFFFFF,
+            0xA2C: 0x00100000, 0x830: 0x0003FFFF, 0x870: 0x7E6,
+            0x87C: 1, 0x8A4: 1, 0x8B4: 1, 0x908: 0xFFFFFFFF,
+            0x930: 0x7FFF,
+        }
+        return self.pmbus_regs.get(off, defaults.get(off, 0))
+
+    def _write_pmbus(self, off: int, val: int) -> None:
+        val &= 0xFFFFFFFF
+        if off == 0xA10:
+            self.pmbus_regs[0xA0C] = self.pmbus_regs.get(0xA0C, 0) & ~val
+            self.pmbus_regs[0x80C] = self.pmbus_regs.get(0x80C, 0) & ~val
+            return
+        self.pmbus_regs[off] = val
+
+    @staticmethod
+    def _default_acg3(off: int) -> int:
+        defaults = {
+            0x0000: 0x00000408, 0x0004: 0x00114411, 0x0008: 0x0027F21F,
+            0x000C: 0x0019F15F, 0x0010: 0x1F401F40, 0x0014: 0x44441210,
+            0x0018: 0x44441210, 0x001C: 0x0027F21F, 0x0020: 0x0019F15F,
+            0x002C: 0x003FF3FF, 0x0030: 0x00001003, 0x0034: 0x000F0E20,
+            0x0038: 0x00001188, 0x030C: 0x20, 0x0310: 0x320,
+            0x2000: 0x00162AA2, 0x03C4: 0x8000007F, 0x03C8: 0x8000007F,
+            0x03CC: 0x8000007F, 0x03D4: 0x40050095, 0x03D8: 0x186A01F4,
+            0x0320: 0x138801F4, 0x03A0: 0x000FF000, 0x03B8: 0xFFFFFFFF,
+            0x03BC: 0xFFFFFFFF, 0x1010: 0x0000C87F,
+        }
+        return defaults.get(off, 0)
+
+    def _read_acg3(self, kind: str, core: int, off: int) -> int:
+        key = (kind, core, off)
+        if kind == "cpu" and off == ACG3_R_DFS_MON1:
+            cur, last, done = self.dfs_monitor[-1] if self.dfs_monitor else (0, 0, 0)
+            en = self.acg3_regs.get(key, 0) & 1
+            self.acg3_regs[key] = en
+            return (done << 31) | ((cur & 0x3FF) << 11) | ((last & 0x3FF) << 1) | en
+        if kind == "cpu" and off == ACG3_R_DFS_MON2:
+            return 0x32 if self.dfs_monitor else 0
+        if kind == "cpu" and off == ACG3_R_RAS_STATUS_L:
+            return self.acg3_regs.get(key, 0)
+        if off in (ACG3_R_RAS_ERR_INJECT, 0xF000):
+            return self.acg3_regs.get(key, 0)
+        if kind == "cpu" and off == 0x1818:
+            return 1 if self.ap_cpu_online.get(core, 1) else 0
+        return self.acg3_regs.get(key, self._default_acg3(off))
+
+    def _write_acg3(self, kind: str, core: int, off: int, val: int) -> None:
+        key = (kind, core, off)
+        val &= 0xFFFFFFFF
+        if kind == "cpu" and off == ACG3_R_RAS_STATUS_L:
+            self.acg3_regs[key] = self.acg3_regs.get(key, 0) & ~val
+            return
+        if off == ACG3_R_RAS_ERR_INJECT:
+            self.acg3_regs[key] = val
+            code = val & 3
+            cur = self.acg3_regs.get((kind, core, ACG3_R_RAS_STATUS_L), 0)
+            if code == 0:
+                self.acg3_regs[(kind, core, ACG3_R_RAS_STATUS_L)] = (0x03 << 8) | 0x23 | (0x2 << 20) | (1 << 31)
+            elif code == 1:
+                self.acg3_regs[(kind, core, ACG3_R_RAS_STATUS_L)] = (0x01 << 8) | 0x23 | (0x1 << 20) | (1 << 31)
+            elif code == 2:
+                self.acg3_regs[(kind, core, ACG3_R_RAS_STATUS_L)] = (0x02 << 8) | 0x23 | (0x1 << 20) | (1 << 31)
+            elif code == 3:
+                old_ierr = (cur >> 8) & 0xFF
+                new_ierr = min(x for x in (old_ierr or 0x01, 0x01))
+                self.acg3_regs[(kind, core, ACG3_R_RAS_STATUS_L)] = (new_ierr << 8) | 0x23 | (0x1 << 20) | (1 << 31)
+            return
+        self.acg3_regs[key] = val
+
+    def _read_pmc_reg(self, off: int) -> int:
+        if off in (0x5008, 0x5108, 0x5208, 0x5308):
+            mask = self.pmc_regs.get(off - 8, 0)
+            return self.pmc_regs.get(off, 0) & ~mask
+        if off == 0x2000:
+            temp = self._channel_value(0, 0)
+            return ((temp & 0xFFFF) << 16) | (temp & 0xFFFF)
+        if off == 0x2020:
+            vals = [self._channel_value(i, 0) & 0xFFFF for i in range(min(8, len(self.cores)))]
+            return (sum(vals) // max(1, len(vals))) & 0xFFFF
+        if off == 0x2010:
+            return self.pmc_regs.get(off, 0)
+        return self.pmc_regs.get(off, 0)
+
+    def _write_pmc_reg(self, off: int, val: int) -> None:
+        val &= 0xFFFFFFFF
+        if off in (0x5008, 0x5108, 0x5208, 0x5308):
+            if val == 0xFFFFFFFF:
+                self.pmc_regs[off] = 0
+            else:
+                self.pmc_regs[off] = self.pmc_regs.get(off, 0) | val
+            return
+        if off == 0x8204:
+            # PMC_STARS_int_set: pulse source -> PMC interrupt raw status.
+            if val & 1:
+                self.pmc_regs[0x5008] = self.pmc_regs.get(0x5008, 0) | (1 << 6)
+            if val & 2:
+                self.pmc_regs[0x5008] = self.pmc_regs.get(0x5008, 0) | (1 << 7)
+            return
+        if off == 0x5700:
+            if val & 1:
+                self.pmc_regs[0x5008] = self.pmc_regs.get(0x5008, 0) | (1 << 6)
+            if val & 2:
+                self.pmc_regs[0x5008] = self.pmc_regs.get(0x5008, 0) | (1 << 7)
+            return
+        if off == 0x5804:
+            self.pmc_regs[0x5804] = val
+            self.pmc_regs[0x2010] = self.pmc_regs.get(0x2010, 0) | val
+            return
+        if off == 0x7008:
+            if val:
+                self.pmc_regs[0x5008] = self.pmc_regs.get(0x5008, 0) | 0x3
+            return
+        self.pmc_regs[off] = val
 
     def _read_ppu(self, core: PpuCore, idx: int, off: int) -> int:
         if off == R_CUR_DIV_FREQ_CFG:
@@ -309,10 +546,43 @@ class SimState:
             return 0
         if off == 0xF004:
             return 0x0000FFFF
+        if off == 0x9008:
+            return core.regs.get(off, 0)
+        if off == 0x5008:
+            return self._all_ints(core) & ~core.regs.get(0x5000, 0)
+        if off == 0x5018:
+            return core.regs.get(off, 0) & ~core.regs.get(0x5010, 0)
+        if off == 0x802C:
+            return core.regs.get(0x8024, 0) & ~core.regs.get(0x8028, 0)
+        if off in (0x6120, 0x6900):
+            delta = 0x10
+            core.regs[off] = core.regs.get(off, 0) + delta
+            return core.regs[off]
+        if off == 0x6904:
+            return (core.regs.get(0x6900, 0) >> 32) & 0xFFFFFFFF
+        if off == 0x6908:
+            return 0x20
+        if off == 0x6124:
+            return 0x40
+        if off == 0x6828:
+            return core.regs.get(off, 1)
+        if off == 0x6830:
+            return core.regs.get(off, 2)
+        if off == 0x6834:
+            return core.regs.get(off, 3)
+        if off == R_ACG_PPU_PWRON_FLAG:
+            return 1 if self.ap_cpu_online.get(idx, 1) else 0
+        if off == 0x1818:
+            return 1 if self.ap_cpu_online.get(idx, 1) else 0
         ci = core.cppc_index(off)
         if ci is not None:
             return core.cppc[ci]
         return core.regs.get(off, 0)
+
+    @staticmethod
+    def _all_ints(core: PpuCore) -> int:
+        return (core.regs.get(0x5018, 0) | core.regs.get(0x5008, 0)
+                | (core.regs.get(0x8024, 0) << 18))
 
     def _read_pmcdata(self, off: int) -> int:
         # TOP_PPU0_FREQ_STATE = 0x900, stride 4
@@ -400,9 +670,21 @@ class SimState:
         hit = self.ppu_core_for(addr)
         if hit is not None:
             idx, off = hit
-            if idx >= len(self.cores):
-                return
-            self._write_ppu(self.cores[idx], idx, off, val)
+            cores = self.cores if idx < len(self.cores) else self.ai_cores
+            if idx < len(cores):
+                self._write_ppu(cores[idx], idx, off, val)
+            return
+        av = self.avsbus_for(addr)
+        if av is not None:
+            self._write_avsbus(av[0], av[1], val)
+            return
+        pb = self.pmbus_for(addr)
+        if pb is not None:
+            self._write_pmbus(pb, val)
+            return
+        acg = self.acg3_for(addr)
+        if acg is not None:
+            self._write_acg3(*acg, val)
             return
         d = self.didt_for(addr)
         if d is not None and d[0] < len(self.didt):
@@ -412,7 +694,9 @@ class SimState:
         if ts is not None:
             self._write_tsensor(addr, ts, val)
             return
-        if self.pmc_reg_for(addr) is not None:
+        pmc_off = self.pmc_reg_for(addr)
+        if pmc_off is not None:
+            self._write_pmc_reg(pmc_off, val)
             return
         self._write_mem_word(addr, val)
 
@@ -447,11 +731,44 @@ class SimState:
             return
         if off == R_PPU_INT:
             if core.int_inject_armed:
-                # 1650L PPU_T_AlertThInject writes bits 0/1/2 directly.
-                core.regs[off] = val & 0x7
+                # 1650L PPU_T_AlertThInject writes interrupt bits directly.
+                core.regs[off] = val & 0xFFFFFFFF
                 core.int_inject_armed = False
             else:
-                core.regs[off] = val
+                core.regs[off] = core.regs.get(off, 0) & ~val
+            return
+        if off == 0x1024:
+            # PPU_ALERT_INJECT: bit0 enable, bit1 max_temp, bit2 max_pwr, bit3 sve.
+            if val & 1:
+                core.regs[0x5018] = core.regs.get(0x5018, 0) | ((val >> 1) & 0x7)
+            return
+        if off == 0x5008:
+            core.regs[0x5008] = core.regs.get(0x5008, 0) & ~val
+            return
+        if off == 0x7000:
+            core.regs[0x7000] = core.regs.get(0x7000, 0) & ~val
+            return
+        if off == 0x7010:
+            core.regs[0x7000] = core.regs.get(0x7000, 0) | val
+            core.regs[0x7010] = core.regs.get(0x7010, 0) | val
+            if val & 0x1B:
+                core.regs[0x5018] = core.regs.get(0x5018, 0) | (1 << 8)
+            return
+        if off == 0x9024:
+            core.regs[0x9200] = 0
+            return
+        if off == 0x8024:
+            core.regs[0x8024] = val & 0xFFFFFFFF
+            return
+        if off == 0x8030:
+            core.regs[0x8024] = core.regs.get(0x8024, 0) & ~val
+            return
+        if off == 0x8034:
+            core.regs[0x8024] = core.regs.get(0x8024, 0) | val
+            return
+        if off == 0x5804:
+            core.regs[0x5804] = val
+            core.regs[0x8024] = core.regs.get(0x8024, 0) | val
             return
         ci = core.cppc_index(off)
         if ci is not None:

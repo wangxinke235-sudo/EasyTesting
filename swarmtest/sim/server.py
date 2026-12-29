@@ -770,6 +770,7 @@ class FirmwareSim:
             return [f"Inject temp to {a[2]} tsensor(0x{TSENSOR_TOP + sid * 0x10000:x}) ch{ch}, "
                     f"{_celsius(raw)} C(0x{raw:x})"]
         if a[0] == "iowarn":
+            self.state.iowarn_cnt = getattr(self.state, "iowarn_cnt", 0) + 1
             return []
         if a[0] == "alert":
             if len(a) < 2 or a[1] not in ("tmp", "pwr", "sve"):
@@ -943,8 +944,10 @@ class FirmwareSim:
             return [f"Acg3DfsState {'OK' if done else 'ERR'}, coreId:{cid}, dfsDoneFlag:{done}, "
                     f"dfsConflictFlag:0, acg2PwrConflict:0, acg2Timeout:0"]
         if sub == "set":
+            self.state.acg3_dfs_mode = True
             return []
         if sub == "init" and len(a) >= 3:
+            self.state.acg3_init_done[_dec(a[2])] = True
             return [f"Acg3InitPerCore OK, coreId:{_dec(a[2])}"]
         if sub == "didt":
             if len(a) >= 3 and a[2] == "rnd":
@@ -981,8 +984,10 @@ class FirmwareSim:
         fbdiv = freq // 25
         accepted = 400 <= fbdiv * 25 <= 3000
         if accepted:
+            last = core.freq
             core.freq = fbdiv * 25
             core.dfs_done = True
+            self.state.dfs_monitor.append((core.freq, last, 1))
         else:
             core.dfs_done = False
         out.extend(self._ppu_dfs_check(cid, freq))
@@ -1127,11 +1132,22 @@ class FirmwareSim:
                 self.state.inject_temp_channel(cid, ch, 0x3333)
                 return ["Success"]
             if len(a) >= 4 and a[1] == "upTime":
+                # 1650L: ats/dts args ignored; amu/info/pwr map to 0x0A0C/0x0A10/0x0A08.
+                cores = self.state.cores if a[2] == "cpu" else self.state.ai_cores
+                amu = _hex(a[4]) if len(a) > 4 else 0
+                info = _hex(a[5]) if len(a) > 5 else 0
+                pwr = _hex(a[7]) if len(a) > 7 else 0
+                for core in cores:
+                    core.regs[0x0A0C] = amu & 0xFFFFFF
+                    core.regs[0x0A10] = info & 0xFFFFFF
+                    core.regs[0x0A08] = pwr & 0xFF
                 return []
             return ["[ERR]ppu_pcu_cmd.c,1: Invalid Parameters",
                     "1. `ppu test tsensorPartEn [cpu/sram] [ppuId] [chId]`",
                     "2. `ppu test upTime [cpu/sram] [atsUpTime, dtsUpTime, amuUpTime, infoUpTime, pwrUpTime]/[autoUpTime]`"]
         if a[0] == "pwrModeEn":
+            for core in self.state.cores + self.state.ai_cores:
+                core.regs[0x000C] = 0
             return []
         return ["[ERR]ppu_pcu_cmd.c,1: Invalid Parameters"]
 
