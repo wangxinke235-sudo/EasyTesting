@@ -76,7 +76,9 @@ class AgentStore:
                 status TEXT NOT NULL,
                 verdict TEXT,
                 final_analysis TEXT,
-                meta TEXT
+                meta TEXT,
+                note TEXT NOT NULL DEFAULT '',
+                tags TEXT NOT NULL DEFAULT '[]'
             );
             CREATE TABLE IF NOT EXISTS agent_cases (
                 run_id TEXT NOT NULL,
@@ -145,6 +147,11 @@ class AgentStore:
         cols = {row[1] for row in self._execute("PRAGMA table_info(agent_cases)")}
         if "logs" not in cols:
             self._execute("ALTER TABLE agent_cases ADD COLUMN logs TEXT")
+        run_cols = {row[1] for row in self._execute("PRAGMA table_info(agent_runs)")}
+        if "note" not in run_cols:
+            self._execute("ALTER TABLE agent_runs ADD COLUMN note TEXT NOT NULL DEFAULT ''")
+        if "tags" not in run_cols:
+            self._execute("ALTER TABLE agent_runs ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'")
         patch_cols = {row[1] for row in self._execute("PRAGMA table_info(agent_patches)")}
         if "applied_at" not in patch_cols:
             self._execute("ALTER TABLE agent_patches ADD COLUMN applied_at TEXT NOT NULL DEFAULT ''")
@@ -175,24 +182,46 @@ class AgentStore:
                 (_now(), status, verdict, final_analysis, run_id),
             )
 
+    @staticmethod
+    def _run_row(row: Any) -> dict[str, Any]:
+        d = dict(row)
+        d["meta"] = json.loads(d.get("meta") or "{}")
+        try:
+            tags = json.loads(d.get("tags") or "[]")
+        except (json.JSONDecodeError, TypeError):
+            tags = []
+        d["tags"] = [str(t) for t in tags] if isinstance(tags, list) else []
+        d["note"] = d.get("note") or ""
+        return d
+
     def get_run(self, run_id: str) -> dict[str, Any] | None:
         row = self._execute("SELECT * FROM agent_runs WHERE run_id=?", (run_id,)).fetchone()
         if row is None:
             return None
-        d = dict(row)
-        d["meta"] = json.loads(d.get("meta") or "{}")
-        return d
+        return self._run_row(row)
 
     def list_runs(self) -> list[dict[str, Any]]:
         rows = self._execute(
             "SELECT * FROM agent_runs ORDER BY started_at DESC, rowid DESC"
         ).fetchall()
-        out = []
-        for row in rows:
-            d = dict(row)
-            d["meta"] = json.loads(d.get("meta") or "{}")
-            out.append(d)
-        return out
+        return [self._run_row(row) for row in rows]
+
+    def update_run_notes(self, run_id: str, *, note: str | None = None,
+                         tags: list[str] | None = None) -> dict[str, Any] | None:
+        """Update run note and/or tags (tags stored as JSON array)."""
+        row = self.get_run(run_id)
+        if row is None:
+            return None
+        cur_note = row.get("note") or ""
+        cur_tags = row.get("tags") or []
+        new_note = cur_note if note is None else str(note)
+        new_tags = cur_tags if tags is None else list(tags)
+        with self._lock, self._conn:
+            self._execute(
+                "UPDATE agent_runs SET note=?, tags=? WHERE run_id=?",
+                (new_note, _dumps(new_tags), run_id),
+            )
+        return self.get_run(run_id)
 
     def latest_case_status(self, run_ids: list[str]) -> dict[str, dict[str, Any]]:
         """Latest execution outcome per case across the given runs (ordered newest first)."""

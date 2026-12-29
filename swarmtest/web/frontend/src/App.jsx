@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Play, RefreshCw, Search, Square, CheckSquare, ListChecks, BookOpen, History, Server, Settings, AlertTriangle } from "lucide-react";
+import { Play, RefreshCw, Search, Square, CheckSquare, ListChecks, BookOpen, History, Server, Settings, AlertTriangle, Pencil } from "lucide-react";
 import { api, downloadApi } from "./api";
 import { Badge, Btn, Panel, SectionTitle } from "./ui";
 import ChatPanel from "./components/ChatPanel";
@@ -171,30 +171,32 @@ export default function App() {
     loadRuns();
   }, [closeStream, loadRuns]);
 
-  const uploadResults = useCallback(async (file, prefix) => {
-    if (!file) return null;
-    setExportBusy(true);
-    setExportMsg("正在导入手动执行结果…");
-    const fd = new FormData();
-    fd.append("file", file);
-    fd.append("filename", file.name);
-    if (prefix) fd.append("prefix", prefix);
+  const [tagFilter, setTagFilter] = useState("");
+  const [editingNotes, setEditingNotes] = useState(null);
+  const [notesInput, setNotesInput] = useState({ note: "", tags: "" });
+  const updateRunNotes = useCallback(async (runId, payload) => {
     try {
-      const res = await api("/api/agent/results/upload", { method: "POST", body: fd });
-      setExportMsg(`导入成功：${res.updated?.length || 0} 个用例，通过 ${res.passed || 0}，未通过 ${res.failed || 0}`
-        + (res.ignored_unknown?.length ? `（忽略未知 ${res.ignored_unknown.length} 个）` : ""));
-      try { setCases(await api("/api/cases")); } catch {}
-      await loadRuns();
-      if (res.run_id) await openRun(res.run_id);
-      return res;
+      const res = await api(`/api/agent/runs/${encodeURIComponent(runId)}`, {
+        method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      setRuns(prev => prev.map(r => r.run_id === runId ? { ...r, ...res.run } : r));
+      setRunData(prev => (prev && prev.run?.run_id === runId ? { ...prev, run: { ...prev.run, ...res.run } } : prev));
+      setEditingNotes(null);
+      return true;
     } catch (e) {
-      setExportMsg("导入失败：" + e.message);
-      return null;
-    } finally {
-      setExportBusy(false);
-      setTimeout(() => setExportMsg(""), 6000);
+      alert("保存备注失败：" + e.message);
+      return false;
     }
-  }, [loadRuns, openRun]);
+  }, []);
+  const allTags = useMemo(() => {
+    const set = new Set();
+    for (const r of runs) for (const t of (r.tags || [])) set.add(t);
+    return [...set].sort();
+  }, [runs]);
+  const filteredRuns = useMemo(() => (
+    tagFilter ? runs.filter(r => (r.tags || []).includes(tagFilter)) : runs
+  ), [runs, tagFilter]);
 
   useEffect(() => {
     loadMeta();
@@ -408,26 +410,36 @@ export default function App() {
         </div>
 
         <SectionTitle collapsible collapsed={sidebarSections.runs} onToggle={() => toggleSidebarSection("runs")}
-          count={runs.length}
+          count={filteredRuns.length}
           right={<button onClick={loadRuns} className="text-gray-400 hover:text-[var(--accent)]" title="刷新"><RefreshCw size={12} /></button>}>
           运行记录
         </SectionTitle>
         {!sidebarSections.runs && (
           <div className="mb-4 space-y-1.5">
-            {runs.length === 0 && <div className="text-[12px] text-gray-400">暂无运行记录</div>}
-            {(showAllRuns ? runs : runs.slice(0, 6)).map(r => (
+            {allTags.length > 0 && (
+              <select value={tagFilter} onChange={(e) => setTagFilter(e.target.value)}
+                title="按标签筛选运行记录"
+                className="w-full rounded-md border border-[var(--border)] bg-white px-2 py-1 text-[11px] text-gray-600 outline-none focus:border-[var(--accent)]">
+                <option value="">全部标签</option>
+                {allTags.map(t => <option key={t} value={t}>{t}</option>)}
+              </select>
+            )}
+            {filteredRuns.length === 0 && <div className="text-[12px] text-gray-400">{tagFilter ? "无匹配标签的运行记录" : "暂无运行记录"}</div>}
+            {(showAllRuns ? filteredRuns : filteredRuns.slice(0, 6)).map(r => (
               <button key={r.run_id} onClick={() => openRun(r.run_id)}
                 className={`block w-full rounded-lg border px-2.5 py-2 text-left transition-colors ${
                   currentRunId === r.run_id ? "border-[var(--accent)] bg-[var(--accent-soft)]" : "border-[var(--border)] bg-white hover:border-red-300"}`}>
                 <div className="mono truncate text-[11px] text-gray-500">{r.run_id}</div>
-                <div className="mt-1 flex items-center gap-1.5">
+                <div className="mt-1 flex flex-wrap items-center gap-1.5">
                   <Badge tone={r.status} dot>{r.status}</Badge>
                   {r.verdict && <Badge tone={r.verdict === "pass" ? "pass" : "fail"}>{r.verdict}</Badge>}
+                  {(r.tags || []).map(t => <Badge key={t} tone="accent">{t}</Badge>)}
                 </div>
+                {r.note && <div className="mt-1 truncate text-[11px] text-gray-500" title={r.note}>{r.note}</div>}
                 <div className="mono mt-1 text-[10px] text-gray-400">{r.started_at || ""}</div>
               </button>
             ))}
-            {runs.length > 6 && (
+            {filteredRuns.length > 6 && (
               <button onClick={() => setShowAllRuns(v => !v)}
                 className="w-full rounded-md border border-dashed border-[var(--border)] px-2 py-1 text-[11px] text-gray-500 hover:text-[var(--accent)]">
                 {showAllRuns ? "收起，仅显示最近 6 条" : `显示全部 ${runs.length} 条`}
@@ -462,7 +474,6 @@ export default function App() {
             onOpenCase={(name) => { setCaseDetailName(name); setView("runs"); }}
             onExport={exportCases}
             exportBusy={exportBusy}
-            onUploadResults={uploadResults}
             onBatchEdit={(names) => setBatchBVersionNames(names)}
           />
         </div>
@@ -510,6 +521,11 @@ export default function App() {
             onRunCase={(name) => requestRun([name])}
             onOpenRun={(runId, focusCase) => openRun(runId, focusCase)}
             onCaseUpdated={async () => { try { setCases(await api("/api/cases")); } catch {} }}
+            onResultUploaded={async (runId) => {
+              try { setCases(await api("/api/cases")); } catch {}
+              await loadRuns();
+              if (runId) await openRun(runId, caseDetailName);
+            }}
           />
         ) : (
           <>
@@ -574,6 +590,44 @@ export default function App() {
                       </>
                     )}
                   </div>
+                  {editingNotes === run.run_id ? (
+                    <div className="mt-3 space-y-2 rounded-md border border-[var(--border)] bg-gray-50 p-3">
+                      <div className="grid grid-cols-[72px_1fr] items-center gap-2 text-[12px]">
+                        <div className="text-gray-400">备注</div>
+                        <input value={notesInput.note}
+                          onChange={(e) => setNotesInput(p => ({ ...p, note: e.target.value }))}
+                          placeholder="填写本次运行备注（如：固件版本、环境说明等）"
+                          className="rounded border border-[var(--border)] bg-white px-2 py-1 text-[12px] outline-none focus:border-[var(--accent)]" />
+                        <div className="text-gray-400">标签</div>
+                        <input value={notesInput.tags}
+                          onChange={(e) => setNotesInput(p => ({ ...p, tags: e.target.value }))}
+                          placeholder="多个标签用逗号分隔，如：B500, 回归"
+                          className="rounded border border-[var(--border)] bg-white px-2 py-1 text-[12px] outline-none focus:border-[var(--accent)]" />
+                      </div>
+                      <div className="flex justify-end gap-2">
+                        <Btn className="!px-2 !py-1 !text-[12px]" onClick={() => setEditingNotes(null)}>取消</Btn>
+                        <Btn variant="primary" className="!px-2 !py-1 !text-[12px]"
+                          onClick={() => updateRunNotes(run.run_id, {
+                            note: notesInput.note.trim(),
+                            tags: notesInput.tags.split(/[,，]/).map(t => t.trim()).filter(Boolean),
+                          })}>保存</Btn>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="mt-3 flex flex-wrap items-start gap-2 text-[12px]">
+                      <span className="text-gray-400">备注</span>
+                      <span className="min-w-0 flex-1 whitespace-pre-wrap break-words text-gray-700">
+                        {run.note || <span className="text-gray-400">-</span>}
+                      </span>
+                      <span className="flex flex-wrap items-center gap-1">
+                        {(run.tags || []).map(t => <Badge key={t} tone="accent">{t}</Badge>)}
+                      </span>
+                      <Btn className="!px-2 !py-0.5 !text-[11px]"
+                        onClick={() => { setNotesInput({ note: run.note || "", tags: (run.tags || []).join(", ") }); setEditingNotes(run.run_id); }}>
+                        <Pencil size={11} /> 编辑备注/标签
+                      </Btn>
+                    </div>
+                  )}
                   <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-gray-100">
                     <div className={`h-full rounded-full transition-all ${failed ? "bg-[var(--err)]" : "bg-[var(--accent)]"}`}
                          style={{ width: `${pct}%` }} />
