@@ -184,7 +184,9 @@ class AgentStore:
         return d
 
     def list_runs(self) -> list[dict[str, Any]]:
-        rows = self._execute("SELECT * FROM agent_runs ORDER BY started_at DESC").fetchall()
+        rows = self._execute(
+            "SELECT * FROM agent_runs ORDER BY started_at DESC, rowid DESC"
+        ).fetchall()
         out = []
         for row in rows:
             d = dict(row)

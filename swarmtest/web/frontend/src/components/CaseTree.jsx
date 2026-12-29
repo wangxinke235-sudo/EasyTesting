@@ -49,7 +49,7 @@ function collectCases(node) {
   return out;
 }
 
-export default function CaseTree({ cases, selected, setSelected, onRunSelected, disabledRun, onOpenCase, onExport, exportBusy, onBatchEdit }) {
+export default function CaseTree({ cases, selected, setSelected, onRunSelected, disabledRun, onOpenCase, onExport, exportBusy, onBatchEdit, onUploadResults }) {
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [versionFilter, setVersionFilter] = useState("all");
@@ -228,6 +228,16 @@ export default function CaseTree({ cases, selected, setSelected, onRunSelected, 
           disabled={disabledRun || selectedCount === 0}
           onClick={() => onRunSelected([...selected])}>运行选中 ({selectedCount})</Btn>
       </div>
+      {onUploadResults && (
+        <div className="mb-2 flex items-center gap-1.5">
+          <label className={`inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-[var(--border)] bg-white px-2.5 py-1 text-[12px] font-medium text-gray-700 hover:border-[var(--border-strong)] hover:bg-gray-50 ${exportBusy ? "pointer-events-none opacity-45" : ""}`}
+            title="上传执行结果文件（CSV / JSON / Excel，含用例编号与结果列）">
+            <input type="file" accept=".csv,.tsv,.json,.xlsx" className="hidden"
+              onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) onUploadResults(f); }} />
+            {exportBusy ? "导入中…" : "上传执行结果"}
+          </label>
+        </div>
+      )}
       {onBatchEdit && (
         <div className="mb-2 flex items-center gap-1.5">
           <Btn className="flex-1 !px-2 !py-1 !text-[12px]" disabled={selectedCount === 0}

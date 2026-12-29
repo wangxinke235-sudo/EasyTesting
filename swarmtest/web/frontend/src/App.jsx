@@ -171,6 +171,31 @@ export default function App() {
     loadRuns();
   }, [closeStream, loadRuns]);
 
+  const uploadResults = useCallback(async (file, prefix) => {
+    if (!file) return null;
+    setExportBusy(true);
+    setExportMsg("正在导入手动执行结果…");
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("filename", file.name);
+    if (prefix) fd.append("prefix", prefix);
+    try {
+      const res = await api("/api/agent/results/upload", { method: "POST", body: fd });
+      setExportMsg(`导入成功：${res.updated?.length || 0} 个用例，通过 ${res.passed || 0}，未通过 ${res.failed || 0}`
+        + (res.ignored_unknown?.length ? `（忽略未知 ${res.ignored_unknown.length} 个）` : ""));
+      try { setCases(await api("/api/cases")); } catch {}
+      await loadRuns();
+      if (res.run_id) await openRun(res.run_id);
+      return res;
+    } catch (e) {
+      setExportMsg("导入失败：" + e.message);
+      return null;
+    } finally {
+      setExportBusy(false);
+      setTimeout(() => setExportMsg(""), 6000);
+    }
+  }, [loadRuns, openRun]);
+
   useEffect(() => {
     loadMeta();
     loadRuns();
@@ -437,6 +462,7 @@ export default function App() {
             onOpenCase={(name) => { setCaseDetailName(name); setView("runs"); }}
             onExport={exportCases}
             exportBusy={exportBusy}
+            onUploadResults={uploadResults}
             onBatchEdit={(names) => setBatchBVersionNames(names)}
           />
         </div>
