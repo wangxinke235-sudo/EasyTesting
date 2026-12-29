@@ -88,6 +88,26 @@ function CodeView({ code }) {
   );
 }
 
+function DiffView({ text }) {
+  const lines = String(text || "").split("\n");
+  return (
+    <pre className="mono max-h-[62vh] overflow-auto rounded-md border border-[var(--border)] bg-[#fcfcfd] text-[11px] leading-5">
+      {lines.map((line, i) => {
+        const cls = line.startsWith("+++") || line.startsWith("---")
+          ? "bg-gray-100 text-gray-500"
+          : line.startsWith("+")
+          ? "bg-emerald-50 text-emerald-800"
+          : line.startsWith("-")
+          ? "bg-red-50 text-red-800"
+          : line.startsWith("@@")
+          ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+          : "text-gray-600";
+        return <div key={i} className={`whitespace-pre px-2 ${cls}`}>{line || " "}</div>;
+      })}
+    </pre>
+  );
+}
+
 function StatusBadge({ status }) {
   const tone = status === "passed" ? "pass" : status === "failed" || status === "error" || status === "timeout" ? "fail"
     : status === "running" || status === "partial" ? "warn" : "neutral";
@@ -156,12 +176,15 @@ export default function CaseDetailPage({ caseName, onBack, onOpenRun, onRunCase,
 
   const latest = recent[0] || null;
 
+  const hasAlternative = Boolean(
+    c?.alternative_validation || c?.patch_file || c?.patch_desc || c?.patch_content
+  );
   const tabs = [
     ["overview", "用例说明"],
     ["procedure", "执行过程"],
     ["criteria", "成功判定依据"],
     ["code", "执行代码"],
-    ["patch", "验证方案 / Patch"],
+    ...(hasAlternative ? [["patch", "验证方案 / Patch"]] : []),
     ["runs", `历史执行 (${recent.length})`],
   ];
 
@@ -303,7 +326,7 @@ export default function CaseDetailPage({ caseName, onBack, onOpenRun, onRunCase,
                   </Panel>
                 )}
 
-                {c.alternative_validation && (
+                {hasAlternative && c.alternative_validation && (
                   <Panel className="border-l-4 border-l-[var(--accent)] p-4">
                     <SectionTitle><span className="inline-flex items-center gap-1.5"><BookOpen size={12} /> 替代验证思路</span></SectionTitle>
                     <p className="whitespace-pre-wrap text-[13px] leading-6">{c.alternative_validation}</p>
@@ -400,30 +423,26 @@ export default function CaseDetailPage({ caseName, onBack, onOpenRun, onRunCase,
               </Panel>
             )}
 
-            {tab === "patch" && (
+            {tab === "patch" && hasAlternative && (
               <div className="space-y-3">
-                <Panel className="p-4">
-                  <SectionTitle><span className="inline-flex items-center gap-1.5"><FileText size={12} /> 替代验证方案</span></SectionTitle>
-                  {c.alternative_validation ? (
+                {c.alternative_validation && (
+                  <Panel className="p-4">
+                    <SectionTitle><span className="inline-flex items-center gap-1.5"><FileText size={12} /> 替代验证方案</span></SectionTitle>
                     <p className="whitespace-pre-wrap text-[13px] leading-6">{c.alternative_validation}</p>
-                  ) : (
-                    <p className="text-[13px] text-gray-400">该用例未登记替代验证方案。</p>
-                  )}
-                  {c.patch_desc && (
-                    <p className="mt-2 whitespace-pre-wrap text-[12px] leading-5 text-gray-500">{c.patch_desc}</p>
-                  )}
-                  {c.patch_file && (
-                    <div className="mono mt-2 text-[11px] text-gray-500">patch 文件：{c.patch_file}</div>
-                  )}
-                </Panel>
-                <Panel className="p-4">
-                  <SectionTitle>Patch Diff</SectionTitle>
-                  {c.patch_content ? (
-                    <pre className="mono max-h-[62vh] overflow-auto rounded-md border border-[var(--border)] bg-[#fcfcfd] p-3 text-[11px] leading-5">{c.patch_content}</pre>
-                  ) : (
-                    <p className="text-[13px] text-gray-400">未找到 patch 内容。</p>
-                  )}
-                </Panel>
+                    {c.patch_desc && (
+                      <p className="mt-2 whitespace-pre-wrap text-[12px] leading-5 text-gray-500">{c.patch_desc}</p>
+                    )}
+                    {c.patch_file && (
+                      <div className="mono mt-2 text-[11px] text-gray-500">patch 文件：{c.patch_file}</div>
+                    )}
+                  </Panel>
+                )}
+                {c.patch_content && (
+                  <Panel className="p-4">
+                    <SectionTitle>Patch Diff</SectionTitle>
+                    <DiffView text={c.patch_content} />
+                  </Panel>
+                )}
               </div>
             )}
 
