@@ -119,11 +119,13 @@ workspace/projects/<project>/
   搜索框下方可按运行状态（全部/通过/未通过/未运行）和 B 版本筛选。
 - **模拟器执行的运行不计入用例状态**：运行 meta 标记 `sim=true`（环境 `sim.autostart` 或强制模拟器）
   时，`/api/cases` 的 `last_status/last_run_id` 会跳过该运行，避免模拟结果把用例标成通过/失败。
-- **手动上传执行结果**：侧栏「上传执行结果」可上传 CSV / TSV / JSON / Excel（需包含用例编号列
-  `用例_编号`/`case`/`case_name`/`name` 与结果列 `结果`/`status`/`result` 等；结果值 pass/通过 →
-  passed，fail/失败 → failed，其他非空值 → failed），接口 `POST /api/agent/results/upload`
-  （multipart 表单 `file`，或 JSON `{"filename","content_base64"}`），会创建一条 `manual_<时间>_<hex>`
-  运行记录并写入用例结果，刷新用例状态；未知用例被忽略并在返回的 `ignored_unknown` 中列出。
+- **手动上传执行结果（以单个用例为单位）**：用例详情页「上传结果/日志」可填写该用例的执行结果
+  （通过/未通过/跳过）或上传结果文件（CSV / TSV / JSON / Excel），并可粘贴日志文本或上传日志文件；
+  接口 `POST /api/cases/<name>/result/upload`（multipart `status`/`result`/`log`/`log_text`，或 JSON
+  `{"status","log_text"}`），会创建一条 `manual_<时间>_<hex>` 运行记录并写入该用例结果与日志，
+  刷新用例状态与历史执行。原侧栏批量「上传执行结果」按钮与 `/api/agent/results/upload` 已移除。
+- **运行记录备注与标签**：每条运行记录可通过 `PUT /api/agent/runs/<id>` 保存 `note`（备注）与
+  `tags`（标签数组或逗号分隔字符串），显示在侧栏运行卡片与运行详情；侧栏运行记录支持按标签筛选。
 - 用例详情元数据来源优先级：用例类属性（`description/preconditions/steps/success_criteria/form_id/b_version`）
   > 项目 `case_meta.yaml` > 表单字段。
 - `b_version` 为用例 B 版本号（如 `B300`、`B500`，当前未定可留空），列表接口

@@ -1359,32 +1359,68 @@ def test_manual_result_upload_marks_case_status(web_server) -> None:
     base, service = web_server
     s = requests.Session()
     s.trust_env = False
-    # CSV upload: pass rows; unknown rows are reported and ignored
-    csv_body = "用例_编号,结果\nLOCAL_STATUS,通过\nUNKNOWN_X,失败\n"
-    resp = s.post(f"{base}/api/agent/results/upload", timeout=5,
-                  files={"file": ("results.csv", csv_body.encode("utf-8"), "text/csv")})
+    # per-case upload: status + pasted log text
+    resp = s.post(f"{base}/api/cases/LOCAL_STATUS/result/upload", timeout=5,
+                  json={"status": "passed", "log_text": "line one\nline two\n"})
     assert resp.status_code == 202, resp.text
     data = resp.json()
     assert data["run_id"].startswith("manual_")
-    assert data["updated"] == ["LOCAL_STATUS"]
-    assert data["passed"] == 1 and data["failed"] == 0
-    assert data["ignored_unknown"] == ["UNKNOWN_X"]
+    assert data["case"] == "LOCAL_STATUS"
+    assert data["status"] == "passed"
+    assert data["log_lines"] == 2
     listed = {c["name"]: c for c in s.get(f"{base}/api/cases", timeout=5).json()}
     assert listed["LOCAL_STATUS"]["last_status"] == "passed"
     assert listed["LOCAL_STATUS"]["last_run_id"] == data["run_id"]
-    # uploaded run is visible in run list and detail
-    run = s.get(f"{base}/api/agent/runs/{data['run_id']}", timeout=5).json()["run"]
-    assert run["verdict"] == "pass" and run["status"] == "completed"
-    # failed result overrides latest status
-    failed = s.post(f"{base}/api/agent/results/upload", timeout=5,
-                    json={"filename": "r.json",
-                          "content_base64": "W3siY2FzZSI6ICJMT0NBTF9TVEFUVVMiLCAic3RhdHVzIjogImZhaWxlZCJ9XQ=="})
-    assert failed.status_code == 202, failed.text
-    fdata = failed.json()
-    assert fdata["failed"] == 1 and fdata["verdict"] == "fail"
+    # uploaded run is visible in run list and detail with logs
+    run = s.get(f"{base}/api/agent/runs/{data['run_id']}", timeout=5).json()
+    assert run["run"]["verdict"] == "pass" and run["run"]["status"] == "completed"
+    assert run["cases"][0]["case_name"] == "LOCAL_STATUS"
+    assert len(run["cases"][0]["logs"]) == 2
+    detail = s.get(f"{base}/api/cases/LOCAL_STATUS", timeout=5).json()
+    assert detail["recent_runs"][0]["run_id"] == data["run_id"]
+    # multipart upload: result file (CSV) resolved for this case + log file + status
+    csv_body = "用例_编号,结果\nLOCAL_STATUS,失败\n"
+    multipart = s.post(
+        f"{base}/api/cases/LOCAL_STATUS/result/upload", timeout=5,
+        data={"log_text": "boot ok\nerror: check failed\n"},
+        files={"result": ("result.csv", csv_body.encode("utf-8"), "text/csv")},
+    )
+    assert multipart.status_code == 202, multipart.text
+    mdata = multipart.json()
+    assert mdata["status"] == "failed" and mdata["verdict"] == "fail"
+    assert mdata["log_lines"] == 2
     listed2 = {c["name"]: c for c in s.get(f"{base}/api/cases", timeout=5).json()}
     assert listed2["LOCAL_STATUS"]["last_status"] == "failed"
-    # invalid upload is rejected
-    bad = s.post(f"{base}/api/agent/results/upload", timeout=5,
-                 files={"file": ("bad.csv", b"foo,bar\n1,2\n", "text/csv")})
-    assert bad.status_code == 400
+    assert listed2["LOCAL_STATUS"]["last_run_id"] == mdata["run_id"]
+    # unknown case -> 404; empty payload -> 400
+    assert s.post(f"{base}/api/cases/NOPE_CASE/result/upload", timeout=5,
+                  json={"status": "passed"}).status_code == 404
+    assert s.post(f"{base}/api/cases/LOCAL_STATUS/result/upload", timeout=5,
+                  json={}).status_code == 400
+
+
+def test_run_notes_and_tags(web_server) -> None:
+    base, service = web_server
+    s = requests.Session()
+    s.trust_env = False
+    upload = s.post(f"{base}/api/cases/LOCAL_STATUS/result/upload", timeout=5,
+                    json={"status": "passed"}).json()
+    run_id = upload["run_id"]
+    resp = s.put(f"{base}/api/agent/runs/{run_id}", timeout=5,
+                 json={"note": "固件 B500, 环境 1650L", "tags": "B500，回归"})
+    assert resp.status_code == 200, resp.text
+    run = resp.json()["run"]
+    assert run["note"] == "固件 B500, 环境 1650L"
+    assert run["tags"] == ["B500", "回归"]
+    # persisted in run list and detail
+    listed = {r["run_id"]: r for r in s.get(f"{base}/api/agent/runs", timeout=5).json()["runs"]}
+    assert listed[run_id]["note"] == "固件 B500, 环境 1650L"
+    assert listed[run_id]["tags"] == ["B500", "回归"]
+    detail = s.get(f"{base}/api/agent/runs/{run_id}", timeout=5).json()
+    assert detail["run"]["tags"] == ["B500", "回归"]
+    # partial update keeps untouched field; empty tags clears
+    r2 = s.put(f"{base}/api/agent/runs/{run_id}", timeout=5, json={"note": "更新备注"}).json()["run"]
+    assert r2["note"] == "更新备注" and r2["tags"] == ["B500", "回归"]
+    r3 = s.put(f"{base}/api/agent/runs/{run_id}", timeout=5, json={"tags": []}).json()["run"]
+    assert r3["tags"] == []
+    assert s.put(f"{base}/api/agent/runs/NOPE_RUN", timeout=5, json={"note": "x"}).status_code == 404

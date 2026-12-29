@@ -1,8 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
   ArrowLeft, Play, Clock, CheckCircle2, XCircle, FileText, ListChecks,
-  Terminal, BookOpen, History, Info, ChevronRight, RefreshCw, Pencil, Check, X,
-} from "lucide-react";
+  Terminal, BookOpen, History, Info, ChevronRight, RefreshCw, Pencil, Check, X, Upload } from "lucide-react";
 import { api } from "../api";
 import { Badge, Btn, Panel, SectionTitle } from "../ui";
 
@@ -114,7 +113,7 @@ function StatusBadge({ status }) {
   return <Badge tone={tone} dot>{status || "-"}</Badge>;
 }
 
-export default function CaseDetailPage({ caseName, onBack, onOpenRun, onRunCase, onCaseUpdated }) {
+export default function CaseDetailPage({ caseName, onBack, onOpenRun, onRunCase, onCaseUpdated, onResultUploaded }) {
   const [detail, setDetail] = useState(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -123,6 +122,55 @@ export default function CaseDetailPage({ caseName, onBack, onOpenRun, onRunCase,
   const [bInput, setBInput] = useState("");
   const [savingB, setSavingB] = useState(false);
   const [bMsg, setBMsg] = useState("");
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const [uploadStatus, setUploadStatus] = useState("");
+  const [uploadLogText, setUploadLogText] = useState("");
+  const [uploadLogFile, setUploadLogFile] = useState(null);
+  const [uploadResultFile, setUploadResultFile] = useState(null);
+  const [uploadBusy, setUploadBusy] = useState(false);
+  const [uploadMsg, setUploadMsg] = useState("");
+
+  useEffect(() => {
+    setUploadOpen(false);
+    setUploadStatus("");
+    setUploadLogText("");
+    setUploadLogFile(null);
+    setUploadResultFile(null);
+    setUploadMsg("");
+  }, [caseName]);
+
+  async function submitResultUpload() {
+    if (!caseName) return;
+    if (!uploadStatus && !uploadResultFile) {
+      setUploadMsg("请选择执行结果（通过/未通过/跳过）或上传结果文件");
+      return;
+    }
+    setUploadBusy(true);
+    setUploadMsg("");
+    try {
+      const fd = new FormData();
+      if (uploadStatus) fd.append("status", uploadStatus);
+      if (uploadResultFile) fd.append("result", uploadResultFile);
+      if (uploadLogFile) fd.append("log", uploadLogFile);
+      if (uploadLogText.trim()) fd.append("log_text", uploadLogText);
+      const res = await api(`/api/cases/${encodeURIComponent(caseName)}/result/upload`, {
+        method: "POST", body: fd,
+      });
+      setUploadMsg(`已上传：结果 ${res.status}，日志 ${res.log_lines} 行`);
+      setUploadOpen(false);
+      setUploadStatus("");
+      setUploadLogText("");
+      setUploadLogFile(null);
+      setUploadResultFile(null);
+      await load();
+      onCaseUpdated && onCaseUpdated();
+      onResultUploaded && onResultUploaded(res.run_id);
+    } catch (e) {
+      setUploadMsg("上传失败：" + e.message);
+    } finally {
+      setUploadBusy(false);
+    }
+  }
 
   async function load(name = caseName) {
     if (!name) return;
@@ -202,10 +250,56 @@ export default function CaseDetailPage({ caseName, onBack, onOpenRun, onRunCase,
         <Btn onClick={() => load()} disabled={loading} title="刷新用例详情">
           <RefreshCw size={13} className={loading ? "animate-spin" : ""} /> 刷新
         </Btn>
+        <Btn onClick={() => { setUploadOpen(v => !v); setUploadMsg(""); }} title="上传该用例的执行结果与执行日志">
+          <Upload size={13} /> 上传结果/日志
+        </Btn>
         <Btn variant="primary" onClick={() => onRunCase && onRunCase(caseName)}>
           <Play size={13} /> 运行该用例
         </Btn>
       </div>
+
+      {uploadOpen && (
+        <Panel className="mb-3 p-4">
+          <SectionTitle>上传该用例的执行结果 / 执行日志</SectionTitle>
+          <div className="grid grid-cols-[96px_1fr] gap-x-3 gap-y-2 text-[13px]">
+            <div className="text-gray-400">执行结果</div>
+            <div className="flex flex-wrap items-center gap-2">
+              <select value={uploadStatus} onChange={(e) => setUploadStatus(e.target.value)}
+                className="rounded border border-[var(--border)] bg-white px-2 py-1 text-[12px] outline-none focus:border-[var(--accent)]">
+                <option value="">从结果文件读取 / 未指定</option>
+                <option value="passed">通过 (passed)</option>
+                <option value="failed">未通过 (failed)</option>
+                <option value="skipped">跳过 (skipped)</option>
+              </select>
+              <label className="cursor-pointer text-[12px] text-[var(--accent)] hover:underline">
+                <input type="file" accept=".csv,.tsv,.json,.xlsx" className="hidden"
+                  onChange={(e) => { const f = e.target.files?.[0] || null; e.target.value = ""; setUploadResultFile(f); }} />
+                {uploadResultFile ? `结果文件：${uploadResultFile.name}` : "选择结果文件（CSV/JSON/Excel）"}
+              </label>
+            </div>
+            <div className="text-gray-400">执行日志</div>
+            <div className="space-y-2">
+              <textarea value={uploadLogText} onChange={(e) => setUploadLogText(e.target.value)}
+                rows={5} placeholder="粘贴执行日志文本，或选择日志文件…"
+                className="mono w-full rounded border border-[var(--border)] bg-white px-2 py-1 text-[12px] outline-none focus:border-[var(--accent)]" />
+              <label className="cursor-pointer text-[12px] text-[var(--accent)] hover:underline">
+                <input type="file" className="hidden"
+                  onChange={(e) => { const f = e.target.files?.[0] || null; e.target.value = ""; setUploadLogFile(f); }} />
+                {uploadLogFile ? `日志文件：${uploadLogFile.name}` : "选择日志文件（任意文本文件）"}
+              </label>
+            </div>
+          </div>
+          {uploadMsg && (
+            <div className={`mt-2 text-[12px] ${uploadMsg.startsWith("上传失败") ? "text-red-500" : "text-[var(--accent)]"}`}>{uploadMsg}</div>
+          )}
+          <div className="mt-3 flex items-center justify-end gap-2">
+            <Btn disabled={uploadBusy} onClick={() => { setUploadOpen(false); setUploadMsg(""); }}>取消</Btn>
+            <Btn variant="primary" disabled={uploadBusy} onClick={submitResultUpload}>
+              {uploadBusy ? "上传中…" : "保存并刷新状态"}
+            </Btn>
+          </div>
+        </Panel>
+      )}
 
       {error && (
         <Panel className="p-4 text-[13px] text-red-600">加载失败：{error}</Panel>
