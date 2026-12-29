@@ -1048,8 +1048,10 @@ def test_case_detail_endpoint_exposes_metadata_and_runs(web_server, tmp_path: Pa
     detail2 = s.get(f"{base}/api/cases/LOCAL_STATUS", timeout=5).json()
     assert detail2["recent_runs"], "recent runs missing after execution"
     listed_after = {c["name"]: c for c in s.get(f"{base}/api/cases", timeout=5).json()}
-    assert listed_after["LOCAL_STATUS"]["last_status"] == "passed"
-    assert listed_after["LOCAL_STATUS"]["last_run_id"] == run_id
+    # simulator runs must not mark case status as passed/failed
+    assert run["meta"].get("sim") is True
+    assert listed_after["LOCAL_STATUS"]["last_status"] == ""
+    assert listed_after["LOCAL_STATUS"]["last_run_id"] == ""
     latest = detail2["recent_runs"][0]
     assert latest["run_id"] == run_id
     assert latest["status"] == "passed"
@@ -1351,3 +1353,38 @@ def test_new_agent_run_id_format_and_prefix() -> None:
     custom = new_agent_run_id("nightly-burn")
     assert re.fullmatch(r"nightly-burn_\d{8}T\d{6}_[0-9a-f]{6}", custom), custom
     assert new_agent_run_id("  ").startswith("agent_")
+
+
+def test_manual_result_upload_marks_case_status(web_server) -> None:
+    base, service = web_server
+    s = requests.Session()
+    s.trust_env = False
+    # CSV upload: pass rows; unknown rows are reported and ignored
+    csv_body = "用例_编号,结果\nLOCAL_STATUS,通过\nUNKNOWN_X,失败\n"
+    resp = s.post(f"{base}/api/agent/results/upload", timeout=5,
+                  files={"file": ("results.csv", csv_body.encode("utf-8"), "text/csv")})
+    assert resp.status_code == 202, resp.text
+    data = resp.json()
+    assert data["run_id"].startswith("manual_")
+    assert data["updated"] == ["LOCAL_STATUS"]
+    assert data["passed"] == 1 and data["failed"] == 0
+    assert data["ignored_unknown"] == ["UNKNOWN_X"]
+    listed = {c["name"]: c for c in s.get(f"{base}/api/cases", timeout=5).json()}
+    assert listed["LOCAL_STATUS"]["last_status"] == "passed"
+    assert listed["LOCAL_STATUS"]["last_run_id"] == data["run_id"]
+    # uploaded run is visible in run list and detail
+    run = s.get(f"{base}/api/agent/runs/{data['run_id']}", timeout=5).json()["run"]
+    assert run["verdict"] == "pass" and run["status"] == "completed"
+    # failed result overrides latest status
+    failed = s.post(f"{base}/api/agent/results/upload", timeout=5,
+                    json={"filename": "r.json",
+                          "content_base64": "W3siY2FzZSI6ICJMT0NBTF9TVEFUVVMiLCAic3RhdHVzIjogImZhaWxlZCJ9XQ=="})
+    assert failed.status_code == 202, failed.text
+    fdata = failed.json()
+    assert fdata["failed"] == 1 and fdata["verdict"] == "fail"
+    listed2 = {c["name"]: c for c in s.get(f"{base}/api/cases", timeout=5).json()}
+    assert listed2["LOCAL_STATUS"]["last_status"] == "failed"
+    # invalid upload is rejected
+    bad = s.post(f"{base}/api/agent/results/upload", timeout=5,
+                 files={"file": ("bad.csv", b"foo,bar\n1,2\n", "text/csv")})
+    assert bad.status_code == 400

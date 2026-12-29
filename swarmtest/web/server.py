@@ -169,11 +169,28 @@ class AgentService:
             "product": getattr(cls, "product", ""),
         }
 
+    @staticmethod
+    def _run_is_sim(run: dict[str, Any]) -> bool:
+        """True when the run executed against the local simulator (not real hardware)."""
+        meta = run.get("meta") or {}
+        sim = meta.get("sim")
+        if isinstance(sim, bool):
+            return sim
+        if isinstance(sim, dict):
+            return bool(sim.get("forced") or sim.get("configured") or sim.get("autostart"))
+        env = meta.get("environment")
+        if isinstance(env, dict):
+            esim = env.get("sim")
+            if isinstance(esim, dict) and esim.get("autostart"):
+                return True
+        return False
+
     def case_list(self) -> list[dict[str, Any]]:
         """Case catalog with project-level case_meta.yaml overrides and last-status applied."""
         project = self._project()
         meta_all = project.case_meta() if project is not None else {}
-        runs = self.list_runs()
+        # simulator runs must not mark case status as passed/failed
+        runs = [r for r in self.list_runs() if not self._run_is_sim(r)]
         run_ids = [r["run_id"] for r in runs]
         latest = self.store.latest_case_status(run_ids) if run_ids else {}
         out = []
@@ -349,6 +366,137 @@ class AgentService:
         clean = self._clean_case_updates(updates)
         project.update_case_meta_batch({n: clean for n in names})
         return {"updated": names, "updates": clean, "cases": self.case_list()}
+
+    @staticmethod
+    def _norm_manual_status(value: Any) -> str:
+        s = str(value or "").strip().lower()
+        if not s:
+            return ""
+        if s in {"pass", "passed", "p", "ok", "成功", "通过", "true", "1", "yes"}:
+            return "passed"
+        if s in {"skip", "skipped", "跳过", "忽略"}:
+            return "skipped"
+        return "failed"
+
+    def _parse_manual_results(self, filename: str, data: bytes) -> list[tuple[str, str]]:
+        """Parse uploaded result file into [(case_name, normalized_status), ...]."""
+        import csv
+        import io
+        import tempfile
+        name = (filename or "").lower()
+        case_keys = ("用例_编号", "case", "case_name", "case_id", "name", "用例编号", "用例ID")
+        result_keys = ("结果", "执行结果", "status", "result", "用例_最后一次执行结果", "最后执行结果", "state")
+        rows: list[dict[str, Any]] = []
+        if name.endswith(".json"):
+            payload = json.loads(data.decode("utf-8-sig"))
+            if isinstance(payload, dict):
+                payload = payload.get("cases") or payload.get("results") or payload
+            if isinstance(payload, dict):
+                rows = [
+                    {"case": k, "result": v.get("status", v.get("result", "")) if isinstance(v, dict) else v}
+                    for k, v in payload.items()
+                ]
+            elif isinstance(payload, list):
+                rows = [r for r in payload if isinstance(r, dict)]
+        elif name.endswith((".xlsx", ".xlsm")):
+            from ..export import read_xlsx_rows
+            with tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False) as tmp:
+                tmp.write(data)
+                tmp_path = tmp.name
+            try:
+                rows = read_xlsx_rows(tmp_path)
+            finally:
+                try:
+                    Path(tmp_path).unlink()
+                except OSError:
+                    pass
+        else:
+            text = data.decode("utf-8-sig", errors="replace")
+            dialect = "excel-tab" if name.endswith((".tsv", ".tab")) else "excel"
+            parsed = list(csv.reader(io.StringIO(text), dialect=dialect))
+            if not parsed:
+                return []
+            header = [h.strip() for h in parsed[0]]
+            has_header = any(h in case_keys or h in result_keys for h in header)
+            if has_header:
+                rows = [dict(zip(header, r)) for r in parsed[1:] if any(str(x).strip() for x in r)]
+            else:
+                rows = [{"case": r[0], "result": r[1] if len(r) > 1 else ""}
+                        for r in parsed if len(r) >= 1 and str(r[0]).strip()]
+        out: list[tuple[str, str]] = []
+        for row in rows:
+            lowered = {str(k).strip().lower(): v for k, v in row.items()}
+            case = next((str(row[k]).strip() for k in case_keys if k in row and str(row[k]).strip()), "")
+            if not case:
+                case = next((str(lowered[k.lower()]).strip() for k in case_keys
+                             if k.lower() in lowered and str(lowered[k.lower()]).strip()), "")
+            status_raw = next((row[k] for k in result_keys if k in row and str(row[k]).strip()), "")
+            if not str(status_raw).strip():
+                status_raw = next((lowered[k.lower()] for k in result_keys
+                                   if k.lower() in lowered and str(lowered[k.lower()]).strip()), "")
+            status = self._norm_manual_status(status_raw)
+            if case and status:
+                out.append((case, status))
+        return out
+
+    def import_manual_results(self, filename: str, data: bytes, *,
+                              prefix: str | None = None) -> dict[str, Any]:
+        """Create a completed run from a manually uploaded execution result file."""
+        classes = {c.name for c in self.case_classes()}
+        parsed = self._parse_manual_results(filename, data)
+        if not parsed:
+            raise ValueError("未解析到有效的用例执行结果（需要用例编号与结果列）")
+        known: list[tuple[str, str]] = []
+        unknown: list[str] = []
+        seen: set[str] = set()
+        for case_name, status in parsed:
+            if case_name not in classes:
+                if case_name not in unknown:
+                    unknown.append(case_name)
+                continue
+            if case_name in seen:
+                known = [(n, s) for n, s in known if n != case_name]
+            known.append((case_name, status))
+            seen.add(case_name)
+        if not known:
+            raise ValueError(f"结果中的用例均不存在于当前项目: {unknown[:10]}")
+        run_id = new_agent_run_id(prefix or "manual")
+        project_name = self.project_name()
+        meta = {
+            "source": "manual_result",
+            "filename": filename,
+            "sim": False,
+            "cases": [n for n, _ in known],
+            "dut_id": self.config.dut_id,
+            "project": project_name,
+        }
+        self.store.create_run(run_id, meta=meta)
+        passed = 0
+        for idx, (case_name, status) in enumerate(known):
+            self.store.upsert_case(
+                run_id, case_name, idx, status, 0.0,
+                None if status == "passed" else f"手动上传结果：{status}",
+                {"passed": 0, "total": 0, "source": "manual_result"},
+                None, [],
+            )
+            if status == "passed":
+                passed += 1
+        failed = len(known) - passed
+        verdict = "pass" if failed == 0 else ("partial" if passed else "fail")
+        analysis = (f"手动上传执行结果：{len(known)} 个用例，"
+                    f"通过 {passed}，未通过 {failed}。来源文件：{filename}")
+        self.store.finish_run(run_id, "completed", verdict, analysis)
+        self.store.add_event(run_id, 1, "run_start", "导入手动执行结果", filename)
+        self.store.add_event(run_id, 2, "run_finish", f"执行结束：{passed}/{len(known)} 通过",
+                             analysis, {"verdict": verdict})
+        return {
+            "run_id": run_id,
+            "updated": [n for n, _ in known],
+            "ignored_unknown": unknown,
+            "passed": passed,
+            "failed": failed,
+            "verdict": verdict,
+        }
 
     @staticmethod
     def _case_run_summary(run: dict[str, Any], case: dict[str, Any]) -> dict[str, Any]:
@@ -1656,6 +1804,44 @@ def _make_handler(service: AgentService):
         def do_POST(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
             path = parsed.path
+            if path == "/api/agent/results/upload":
+                length = int(self.headers.get("Content-Length") or 0)
+                ctype = self.headers.get("Content-Type", "")
+                raw = self.rfile.read(length) if length > 0 else b""
+                filename = ""
+                data = b""
+                prefix = ""
+                if "multipart/form-data" in ctype:
+                    fields = _parse_multipart_fields(raw, _content_type_boundary(ctype))
+                    filename = (fields.get("filename", b"").decode("utf-8", errors="replace")
+                                or fields.get("__filename__", b"").decode("utf-8", errors="replace"))
+                    data = fields.get("file", b"")
+                    prefix = fields.get("prefix", b"").decode("utf-8", errors="replace")
+                else:
+                    try:
+                        body = json.loads(raw.decode("utf-8"))
+                    except (json.JSONDecodeError, UnicodeDecodeError):
+                        body = {}
+                    filename = str(body.get("filename", ""))
+                    prefix = str(body.get("prefix", ""))
+                    import base64
+                    try:
+                        data = base64.b64decode(body.get("content_base64", "")) if body.get("content_base64") else b""
+                    except Exception:  # noqa: BLE001
+                        data = b""
+                if not data:
+                    self._send_json({"error": "missing upload file"}, 400)
+                    return
+                try:
+                    res = service.import_manual_results(filename, data, prefix=prefix or None)
+                except ValueError as exc:
+                    self._send_json({"error": str(exc)}, 400)
+                    return
+                except Exception as exc:  # noqa: BLE001
+                    self._send_json({"error": f"解析失败: {type(exc).__name__}: {exc}"}, 400)
+                    return
+                self._send_json(res, 202)
+                return
             if path == "/api/agent/run":
                 body = self._read_body()
                 cases = body.get("cases") or None
@@ -1985,6 +2171,38 @@ def serve_web(config: PlatformConfig, *, host: str = "127.0.0.1", port: int = 80
 def qs_get(raw_path: str, key: str) -> str | None:
     vals = parse_qs(urlparse(raw_path).query).get(key)
     return vals[0] if vals else None
+
+
+def _content_type_boundary(ctype: str) -> bytes:
+    for part in ctype.split(";")[1:]:
+        k, _, v = part.strip().partition("=")
+        if k.lower() == "boundary":
+            return v.strip('"').encode("utf-8")
+    return b""
+
+
+def _parse_multipart_fields(raw: bytes, boundary: bytes) -> dict[str, bytes]:
+    """Parse multipart/form-data into {field_name: raw_bytes}."""
+    fields: dict[str, bytes] = {}
+    if not boundary:
+        return fields
+    delim = b"--" + boundary
+    for part in raw.split(delim):
+        if b"\r\n\r\n" not in part:
+            continue
+        head, _, body = part.partition(b"\r\n\r\n")
+        if body.endswith(b"\r\n"):
+            body = body[:-2]
+        header_text = head.decode("utf-8", errors="replace")
+        marker = 'name="'
+        if marker not in header_text:
+            continue
+        name = header_text.split(marker, 1)[1].split('"', 1)[0]
+        fields[name] = body
+        fmarker = 'filename="'
+        if fmarker in header_text:
+            fields["__filename__"] = header_text.split(fmarker, 1)[1].split('"', 1)[0].encode("utf-8")
+    return fields
 
 
 def _parse_multipart(raw: bytes, boundary: bytes) -> tuple[str, bytes]:

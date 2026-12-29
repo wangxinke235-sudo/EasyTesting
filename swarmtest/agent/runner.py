@@ -228,6 +228,7 @@ class AgentRunner:
                 "knowledge": self.kb.summary() if self.kb else None,
                 "llm": llm_meta,
                 "faults": self.config.sim.get("faults") or None,
+                "sim": bool((self.config.sim or {}).get("active")),
                 "environment": self.environment,
                 "permission_profile": self.profile.to_dict(),
                 "edit_capable": edit_capable,
