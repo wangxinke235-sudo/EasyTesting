@@ -275,6 +275,20 @@ class AgentService:
                     or next(((form or {}).get(k) for k in keys if (form or {}).get(k)), "") or default)
         steps_meta = list(getattr(cls, "steps", ()) or meta_file.get("steps") or [])
         criteria = list(getattr(cls, "success_criteria", ()) or meta_file.get("success_criteria") or [])
+        alternative_validation = str(
+            getattr(cls, "alternative_validation", "") or meta_file.get("alternative_validation") or ""
+        )
+        patch_file = str(getattr(cls, "patch_file", "") or meta_file.get("patch_file") or "")
+        patch_desc = str(getattr(cls, "patch_desc", "") or meta_file.get("patch_desc") or "")
+        patch_content = ""
+        if patch_file and project is not None:
+            try:
+                patch_path = (project.root / patch_file).resolve()
+                patch_path.relative_to(project.root.resolve())
+                if patch_path.is_file():
+                    patch_content = patch_path.read_text(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                patch_content = ""
         detail = {
             "case": {
                 **meta,
@@ -282,6 +296,10 @@ class AgentService:
                 "preconditions": pick("preconditions", "preconditions", "pre"),
                 "steps_meta": steps_meta,
                 "success_criteria": criteria,
+                "alternative_validation": alternative_validation,
+                "patch_file": patch_file,
+                "patch_desc": patch_desc,
+                "patch_content": patch_content,
                 "source": self._case_source_info(cls),
             },
             "form": None,
