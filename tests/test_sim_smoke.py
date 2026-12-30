@@ -10,8 +10,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from fpga_autotest.cases.base import ShellCase  # noqa: E402
-from fpga_autotest.framework.config import PlatformConfig, TargetConfig  # noqa: E402
+from swarmtest.cases.base import ShellCase  # noqa: E402
+from swarmtest.framework.config import PlatformConfig, TargetConfig  # noqa: E402
 
 _CFG = PlatformConfig(
     sim={"autostart": True, "port": 0},
@@ -42,8 +42,8 @@ class DfsPerCoreTest(ShellCase):
         self.check("cur_freq reads back 2000", "core 0 freq is 2000" in freq,
                    expected="core 0 freq is 2000", actual=freq)
 
-from fpga_autotest.framework import engine as engine_mod  # noqa: E402
-from fpga_autotest.sim.server import SimServer  # noqa: E402
+from swarmtest.framework import engine as engine_mod  # noqa: E402
+from swarmtest.sim.server import SimServer  # noqa: E402
 
 
 @pytest.mark.asyncio
@@ -57,7 +57,7 @@ async def test_long_reply_not_truncated(tmp_path: Path) -> None:
         tc.send_chunk_size = 64
         engine = engine_mod.TestEngine(cfg, tmp_path / "runs")
         ctx = None
-        from fpga_autotest.framework.case import TestContext, StepLogger
+        from swarmtest.framework.case import TestContext, StepLogger
         log = StepLogger(tmp_path / "run.log")
         ctx = TestContext(config=cfg, case_name="smoke", run_dir=tmp_path, logger=log)
         tm = await ctx.target("ipu")
@@ -90,7 +90,7 @@ async def test_dfs_case_passes_against_simulator(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_firmware_fault_injection_breaks_register_readback(tmp_path: Path) -> None:
     """Field-stuck fault emulates a firmware bug: command OK but register stale."""
-    from fpga_autotest.sim.state import PPU_CPU_ATS_BASE
+    from swarmtest.sim.state import PPU_CPU_ATS_BASE
 
     cfg = PlatformConfig(
         sim={"autostart": True, "port": 0},
@@ -135,3 +135,16 @@ async def test_firmware_fault_injection_breaks_register_readback(tmp_path: Path)
         assert result.checks["passed"] == 1 and result.checks["total"] == 2
     finally:
         await sim.stop()
+
+
+def test_firmware_sim_new_power_cases_support() -> None:
+    """Cover the simulator hooks added for newly ported 1650L power cases."""
+    from swarmtest.sim.server import FirmwareSim
+
+    sim = FirmwareSim()
+    assert sim.handle("pcu test tsensorPartEn cpu 0 1") == ["Success"]
+    assert sim.handle("pcu test tsensorPartEn sram 0 1") == ["Success"]
+    assert sim.handle("send 1 switch_sec_shell") == []
+    assert sim.handle("md .4 0x069e7000 0x4") == ["0x69e7000: 0x00000000 |....|"]
+    assert sim.handle("dvs broadcast 1000") == []
+    assert sim.handle("md .4 0x069e7000 0x4") == ["0x69e7000: 0x00000001 |....|"]

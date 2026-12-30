@@ -10,7 +10,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from fpga_autotest.evaluation import (  # noqa: E402
+from swarmtest.evaluation import (  # noqa: E402
     BaseTask,
     CaseTask,
     CriterionResult,
@@ -23,9 +23,9 @@ from fpga_autotest.evaluation import (  # noqa: E402
     run_task,
     summarize_results,
 )
-from fpga_autotest.evaluation.core import CaseTask as _CaseTask  # noqa: E402
-from fpga_autotest.framework.case import TestCase  # noqa: E402
-from fpga_autotest.framework.config import PlatformConfig  # noqa: E402
+from swarmtest.evaluation.core import CaseTask as _CaseTask  # noqa: E402
+from swarmtest.framework.case import TestCase  # noqa: E402
+from swarmtest.framework.config import PlatformConfig  # noqa: E402
 
 
 def _cfg() -> PlatformConfig:
@@ -111,8 +111,8 @@ async def test_persistence_roundtrip(tmp_path: Path) -> None:
 def test_load_suite_and_validate(tmp_path: Path) -> None:
     suite_file = tmp_path / "suite.py"
     suite_file.write_text(
-        "from fpga_autotest.framework.case import TestCase\n"
-        "from fpga_autotest.evaluation import CaseTask, Suite\n"
+        "from swarmtest.framework.case import TestCase\n"
+        "from swarmtest.evaluation import CaseTask, Suite\n"
         "class LocalCase(TestCase):\n"
         "    name = 'LOCAL_CASE'\n"
         "    title = 'fixture'\n"

@@ -1,6 +1,7 @@
 """Tests for knowledge base, agent diagnosis (rule + LLM loop), and web API."""
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 import threading
@@ -14,20 +15,20 @@ import requests
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from fpga_autotest.agent.diagnose import diagnose_case  # noqa: E402
-from fpga_autotest.agent.llm import LlmClient, LlmConfig  # noqa: E402
-from fpga_autotest.agent.runner import make_agent_runner  # noqa: E402
-from fpga_autotest.agent.store import AgentStore, new_agent_run_id  # noqa: E402
-from fpga_autotest.cases.base import ShellCase  # noqa: E402
-from fpga_autotest.framework.case import (  # noqa: E402
+from swarmtest.agent.diagnose import diagnose_case  # noqa: E402
+from swarmtest.agent.llm import LlmClient, LlmConfig  # noqa: E402
+from swarmtest.agent.runner import make_agent_runner  # noqa: E402
+from swarmtest.agent.store import AgentStore, new_agent_run_id  # noqa: E402
+from swarmtest.cases.base import ShellCase  # noqa: E402
+from swarmtest.framework.case import (  # noqa: E402
     CaseResult, CheckRecorder, StepLogger, TestCase, TestContext,
 )
-from fpga_autotest.framework.config import PlatformConfig, TargetConfig  # noqa: E402
-from fpga_autotest.framework.knowledge import (  # noqa: E402
+from swarmtest.framework.config import PlatformConfig, TargetConfig  # noqa: E402
+from swarmtest.framework.knowledge import (  # noqa: E402
     KnowledgeBase, init_knowledge_dir,
 )
-from fpga_autotest.framework.runtime_env import prepare_sim  # noqa: E402
-from fpga_autotest.web.server import AgentService, _make_handler  # noqa: E402
+from swarmtest.framework.runtime_env import prepare_sim  # noqa: E402
+from swarmtest.web.server import AgentService, _make_handler  # noqa: E402
 
 
 def _local_config() -> PlatformConfig:
@@ -57,10 +58,10 @@ class StatusCase(ShellCase):
         self.check("cur_freq returns lines", len(body) > 0, expected=">0", actual=len(body))
 
 
-from fpga_autotest.agent.diagnose import diagnose_case  # noqa: E402
-from fpga_autotest.agent.llm import LlmClient, LlmConfig  # noqa: E402
-from fpga_autotest.agent.runner import AgentRunner, make_agent_runner  # noqa: E402
-from fpga_autotest.agent.store import AgentStore, new_agent_run_id  # noqa: E402
+from swarmtest.agent.diagnose import diagnose_case  # noqa: E402
+from swarmtest.agent.llm import LlmClient, LlmConfig  # noqa: E402
+from swarmtest.agent.runner import AgentRunner, make_agent_runner  # noqa: E402
+from swarmtest.agent.store import AgentStore, new_agent_run_id  # noqa: E402
 
 
 # ---- knowledge base -------------------------------------------------------
@@ -129,7 +130,7 @@ def _failure_result() -> CaseResult:
 
 
 def test_parse_final_repairs_truncated_llm_json() -> None:
-    from fpga_autotest.agent.diagnose import _parse_final
+    from swarmtest.agent.diagnose import _parse_final
     trunc = ('{"root_cause":"固件缺陷","summary":"old","hypotheses":'
              '[{"cause":"a","evidence":"line1\nline2","sugg')
     d = _parse_final(trunc)
@@ -286,7 +287,7 @@ def web_server(tmp_path: Path):
     cfg = _local_config()
     cfg.sim["port"] = 0
     kb_root = init_knowledge_dir(tmp_path / "kb")
-    from fpga_autotest.framework.project import CaseRegistry
+    from swarmtest.framework.project import CaseRegistry
     reg = CaseRegistry(cases=[StatusCase], by_name={StatusCase.name: StatusCase})
     service = AgentService(cfg, data_dir=tmp_path / "var", knowledge_dir=kb_root, registry=reg)
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), _make_handler(service))
@@ -301,8 +302,8 @@ def web_server(tmp_path: Path):
 
 def test_serve_web_reports_port_in_use_clearly(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
     import socket
-    from fpga_autotest.framework.config import PlatformConfig, TargetConfig
-    from fpga_autotest.web.server import serve_web
+    from swarmtest.framework.config import PlatformConfig, TargetConfig
+    from swarmtest.web.server import serve_web
 
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
@@ -348,6 +349,7 @@ def test_web_api_cases_knowledge_and_run(web_server) -> None:
         time.sleep(0.3)
     assert run and run["finished_at"], "agent run did not finish in time"
     assert run["verdict"] == "pass"
+    assert run["meta"]["permission_profile"]["id"] == "operator"
     data = s.get(f"{base}/api/agent/runs/{run_id}", timeout=5).json()
     # local workspace project may define different cases; verify structure
     assert data["cases"]
@@ -356,7 +358,7 @@ def test_web_api_cases_knowledge_and_run(web_server) -> None:
     runs = s.get(f"{base}/api/agent/runs", timeout=5).json()["runs"]
     assert any(r["run_id"] == run_id for r in runs)
     html = s.get(f"{base}/", timeout=5).text
-    assert "自动化测试工作台" in html
+    assert "SwarmTest 工作台" in html
 
 
 def test_case_logs_endpoint_and_detail(web_server, tmp_path: Path) -> None:
@@ -429,6 +431,7 @@ def test_knowledge_file_crud_and_chat(web_server) -> None:
             break
         time.sleep(0.2)
     assert data["run"]["verdict"] == "pass"
+    assert data["run"]["meta"]["permission_profile"]["id"] == "chat"
     hist = s.get(f"{base}/api/chat", timeout=5).json()["messages"]
     assert any(m["role"] == "user" for m in hist) and any(m["role"] == "assistant" for m in hist)
     topics = {m["topic"] for m in hist if m.get("topic")}
@@ -515,6 +518,8 @@ def test_ai_chat_tool_loop_and_llm_settings(web_server) -> None:
                 break
             time.sleep(0.2)
         assert run and run["verdict"] == "pass"
+        assert run["meta"]["permission_profile"]["id"] == "chat"
+        assert "knowledge_write" not in run["meta"]["permission_profile"]["permissions"]
     finally:
         llm_srv.shutdown()
         llm_srv.server_close()
@@ -673,7 +678,7 @@ def test_chat_conversations_history_and_new_command(web_server) -> None:
 def test_environment_store_and_api(web_server, tmp_path: Path) -> None:
     base, service = web_server
     # point the service at an isolated project environment store
-    from fpga_autotest.framework.environment import EnvironmentStore
+    from swarmtest.framework.environment import EnvironmentStore
     project_root = tmp_path / "proj"
     project_root.mkdir()
     service.environment_store = EnvironmentStore(project_root, "demo")
@@ -854,7 +859,7 @@ def test_knowledge_layered_common_and_project(tmp_path: Path) -> None:
 
 
 def test_environment_endpoints_ssh_and_telnet(tmp_path: Path) -> None:
-    from fpga_autotest.framework.environment import EnvironmentStore
+    from swarmtest.framework.environment import EnvironmentStore
     st = EnvironmentStore(tmp_path, "demo")
     env = st.create({
         "name": "ASIC A",
@@ -907,8 +912,8 @@ def test_environment_endpoints_ssh_and_telnet(tmp_path: Path) -> None:
 async def test_ssh_target_runs_command_with_asyncssh_server(tmp_path: Path) -> None:
     """SshTargetMachine talks to an asyncssh shell server with prompt framing."""
     import asyncssh
-    from fpga_autotest.framework.target_machine import create_target
-    from fpga_autotest.framework.config import TargetConfig
+    from swarmtest.framework.target_machine import create_target
+    from swarmtest.framework.config import TargetConfig
 
     async def shell(process):
         process.stdout.write("mock # ")
@@ -956,3 +961,466 @@ async def test_ssh_target_runs_command_with_asyncssh_server(tmp_path: Path) -> N
     finally:
         ssh_srv.close()
         await ssh_srv.wait_closed()
+
+
+def test_case_detail_endpoint_exposes_metadata_and_runs(web_server, tmp_path: Path,
+                                                        monkeypatch: pytest.MonkeyPatch) -> None:
+    base, service = web_server
+    from swarmtest.framework.project import Project
+    proj_root = tmp_path / "proj_detail"
+    (proj_root / "forms").mkdir(parents=True)
+    (proj_root / "forms" / "case_form.json").write_text(json.dumps([
+        {"id": "LOCAL_STATUS", "name": "构造用例", "path": ["能效", "原型验证", "DPM"],
+         "desc": "表单描述", "pre": "上电", "steps": "1、执行 cur_freq\n2、检查输出",
+         "expect": "【check1】输出非空", "level": "P1", "tp": "TP1"},
+    ]), encoding="utf-8")
+    (proj_root / "case_meta.yaml").write_text(
+        "cases:\n  LOCAL_STATUS:\n    description: 用例详细描述\n"
+        "    b_version: B500\n"
+        "    preconditions: 固件已启动\n"
+        "    steps:\n      - 执行 cur_freq\n      - 校验返回行数\n"
+        "    success_criteria:\n      - cur_freq 返回行数大于 0\n",
+        encoding="utf-8")
+    project = Project(name="demo", root=proj_root)
+    import swarmtest.framework.project as proj_mod
+    monkeypatch.setattr(proj_mod, "load_project", lambda *a, **k: project)
+
+    s = requests.Session()
+    s.trust_env = False
+    detail = s.get(f"{base}/api/cases/LOCAL_STATUS", timeout=5).json()
+    assert detail["case"]["description"] == "用例详细描述"
+    assert detail["case"]["b_version"] == "B500"
+    assert any(c.get("name") == "LOCAL_STATUS" and "b_version" in c
+               for c in s.get(f"{base}/api/cases", timeout=5).json())
+
+    # B version can be edited from the web UI and persists in case_meta.yaml
+    updated = s.put(f"{base}/api/cases/LOCAL_STATUS", json={"b_version": "B300"}, timeout=5)
+    assert updated.status_code == 200
+    assert updated.json()["case"]["b_version"] == "B300"
+    listed = {c["name"]: c for c in s.get(f"{base}/api/cases", timeout=5).json()}
+    assert listed["LOCAL_STATUS"]["b_version"] == "B300"
+    meta_text = (proj_root / "case_meta.yaml").read_text(encoding="utf-8")
+    assert "B300" in meta_text
+    assert "description: 用例详细描述" in meta_text  # existing fields preserved
+    # clearing the B version removes the override
+    cleared = s.put(f"{base}/api/cases/LOCAL_STATUS", json={"b_version": ""}, timeout=5).json()
+    assert cleared["case"]["b_version"] == ""
+    assert s.put(f"{base}/api/cases/NOPE_CASE", json={"b_version": "B1"}, timeout=5).status_code == 404
+
+    # batch B version update applies to all listed cases in one request
+    batch = s.put(f"{base}/api/cases/batch", timeout=5,
+                  json={"cases": ["LOCAL_STATUS"], "b_version": "500"})
+    assert batch.status_code == 200
+    body = batch.json()
+    assert body["updated"] == ["LOCAL_STATUS"]
+    assert body["updates"]["b_version"] == "B500"
+    assert {c["name"]: c for c in body["cases"]}["LOCAL_STATUS"]["b_version"] == "B500"
+    assert "B500" in (proj_root / "case_meta.yaml").read_text(encoding="utf-8")
+    bad_batch = s.put(f"{base}/api/cases/batch", timeout=5,
+                      json={"cases": ["NOPE_CASE"], "b_version": "B300"})
+    assert bad_batch.status_code == 400
+    empty_batch = s.put(f"{base}/api/cases/batch", timeout=5, json={"cases": []})
+    assert empty_batch.status_code == 400
+    # empty b_version clears overrides in batch
+    cleared_batch = s.put(f"{base}/api/cases/batch", timeout=5,
+                          json={"cases": ["LOCAL_STATUS"], "b_version": ""}).json()
+    assert {c["name"]: c for c in cleared_batch["cases"]}["LOCAL_STATUS"]["b_version"] == ""
+    assert detail["case"]["preconditions"] == "固件已启动"
+    assert detail["case"]["steps_meta"] == ["执行 cur_freq", "校验返回行数"]
+    assert detail["case"]["success_criteria"] == ["cur_freq 返回行数大于 0"]
+    assert detail["form"]["id"] == "LOCAL_STATUS"
+    assert detail["form"]["expect"].startswith("【check1】")
+    assert detail["case"]["source"]["file"].endswith(".py")
+    assert "LOCAL_STATUS" in detail["case"]["source"]["code"]
+    assert "async def run" in detail["case"]["source"]["code"]
+    assert s.get(f"{base}/api/cases/NOPE_CASE", timeout=5).status_code == 404
+
+    # run the case, then detail endpoint lists it under recent_runs
+    resp = s.post(f"{base}/api/agent/run", json={"cases": ["LOCAL_STATUS"], "sim": True}, timeout=5)
+    run_id = resp.json()["run_id"]
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        run = s.get(f"{base}/api/agent/runs/{run_id}", timeout=5).json()["run"]
+        if run.get("finished_at"):
+            break
+        time.sleep(0.2)
+    assert run["verdict"] == "pass"
+    detail2 = s.get(f"{base}/api/cases/LOCAL_STATUS", timeout=5).json()
+    assert detail2["recent_runs"], "recent runs missing after execution"
+    listed_after = {c["name"]: c for c in s.get(f"{base}/api/cases", timeout=5).json()}
+    # simulator runs must not mark case status as passed/failed
+    assert run["meta"].get("sim") is True
+    assert listed_after["LOCAL_STATUS"]["last_status"] == ""
+    assert listed_after["LOCAL_STATUS"]["last_run_id"] == ""
+    latest = detail2["recent_runs"][0]
+    assert latest["run_id"] == run_id
+    assert latest["status"] == "passed"
+    assert latest["checks_passed"] >= 1 and latest["checks_total"] >= 1
+
+
+def test_project_settings_api_and_legacy_migration(tmp_path: Path,
+                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    from swarmtest.framework.environment import EnvironmentStore
+    import swarmtest.framework.project as proj_mod
+    proj_root = tmp_path / "proj_settings"
+    proj_root.mkdir()
+    (proj_root / "config.json").write_text(json.dumps({
+        "firmware": {"defconfig": "orig_defconfig", "repo_dir": "../fw"},
+        "run_policy": {"timeout_s": 0, "retries": 0, "auto_diagnose": True, "tags": []},
+    }), encoding="utf-8")
+    project = proj_mod.Project(name="demo", root=proj_root)
+    monkeypatch.setattr(proj_mod, "load_project", lambda *a, **k: project)
+
+    cfg = _local_config()
+    kb_root = init_knowledge_dir(tmp_path / "kb")
+    from swarmtest.framework.project import CaseRegistry
+    reg = CaseRegistry(cases=[StatusCase], by_name={StatusCase.name: StatusCase})
+    service = AgentService(cfg, data_dir=tmp_path / "var", knowledge_dir=kb_root, registry=reg)
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _make_handler(service))
+    port = httpd.server_address[1]
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{port}"
+    s = requests.Session()
+    s.trust_env = False
+    try:
+        st = s.get(f"{base}/api/project/settings", timeout=5).json()
+        assert st["project"] == "demo"
+        assert st["firmware"]["defconfig"] == "orig_defconfig"
+        assert st["run_policy"]["retries"] == 0
+
+        saved = s.put(f"{base}/api/project/settings", timeout=5, json={
+            "firmware": {"defconfig": "new_defconfig", "skip_build": True},
+            "run_policy": {"timeout_s": 45, "retries": 2, "auto_diagnose": False,
+                           "tags": ["smoke", "dpm"]},
+        }).json()
+        assert saved["firmware"]["defconfig"] == "new_defconfig"
+        assert saved["firmware"]["repo_dir"] == "../fw"  # untouched field preserved
+        saved_policy = saved["run_policy"]
+        assert saved_policy["timeout_s"] == 45 and saved_policy["retries"] == 2
+        assert saved_policy["auto_diagnose"] is False
+        assert saved_policy["allow_diagnose_edits"] is False
+        assert saved_policy["tags"] == ["smoke", "dpm"]
+        assert saved_policy["firmware_edit_allow"] == []
+        assert saved_policy["high_risk_edits"] is False
+        # persisted in project config.json and live service config
+        on_disk = json.loads((proj_root / "config.json").read_text(encoding="utf-8"))
+        assert on_disk["firmware"]["defconfig"] == "new_defconfig"
+        assert on_disk["run_policy"]["retries"] == 2
+        assert service.config.run_policy["timeout_s"] == 45
+
+        # POST /api/agent/run binds the prefix to this run (single underscores in the id)
+        started = s.post(f"{base}/api/agent/run", timeout=5,
+                         json={"cases": ["LOCAL_STATUS"], "prefix": "nightly"}).json()
+        assert started["run_id"].startswith("nightly_")
+        assert "__" not in started["run_id"]
+        for _ in range(50):
+            r = s.get(f"{base}/api/agent/runs/{started['run_id']}", timeout=5).json()["run"]
+            if r.get("finished_at"):
+                break
+            time.sleep(0.1)
+
+        # environments no longer own firmware/run_policy
+        store = EnvironmentStore(proj_root, "demo")
+        env = store.create({
+            "name": "E1",
+            "endpoints": [{"id": "ipu", "role": "ipu", "host": "127.0.0.1", "port": 2323,
+                           "prompt": "Huawei LiteOS #"}],
+        })
+        d = env.to_dict()
+        assert "firmware" not in d and "run_policy" not in d
+        # legacy environment files with firmware/run_policy migrate into config.json
+        legacy = {"id": "old", "name": "old", "project": "demo",
+                  "endpoints": [{"id": "ipu", "role": "ipu", "host": "1.2.3.4", "port": 2323}],
+                  "firmware": {"artifact_name": "legacy.bin"},
+                  "run_policy": {"timeout_s": 7, "retries": 3, "auto_diagnose": True, "tags": ["x"]}}
+        (proj_root / "environments" / "old.json").write_text(json.dumps(legacy), encoding="utf-8")
+        store.migrate_legacy_fields()
+        raw = json.loads((proj_root / "environments" / "old.json").read_text(encoding="utf-8"))
+        assert "firmware" not in raw and "run_policy" not in raw
+        migrated = json.loads((proj_root / "config.json").read_text(encoding="utf-8"))
+        assert migrated["firmware"]["artifact_name"] == "legacy.bin"
+        assert migrated["firmware"]["defconfig"] == "new_defconfig"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        service.store.close()
+
+
+@pytest.mark.asyncio
+async def test_engine_applies_project_run_policy(tmp_path: Path) -> None:
+    from swarmtest.framework.engine import TestEngine
+
+    class SlowCase(TestCase):
+        name = "SLOW_POLICY"
+        title = "slow"
+        timeout = 30
+
+        async def run(self) -> None:
+            await asyncio.sleep(2)
+            self.ctx.checks.record("never reached", True)
+
+    cfg = _local_config()
+    cfg.run_policy = {"timeout_s": 0.2, "retries": 0, "auto_diagnose": True, "tags": []}
+    engine = TestEngine(cfg, tmp_path / "runs")
+    try:
+        res = await engine.run_case(SlowCase)
+        assert res.status == "timeout"
+        assert "0.2s" in (res.error or "")
+    finally:
+        engine.close()
+
+    class FlakyCase(TestCase):
+        name = "FLAKY_POLICY"
+        title = "flaky"
+        timeout = 5
+
+        async def run(self) -> None:
+            self.ctx.checks.record("fail", False, expected=1, actual=0)
+
+    cfg2 = _local_config()
+    cfg2.run_policy = {"timeout_s": 0, "retries": 2, "auto_diagnose": True, "tags": []}
+    engine2 = TestEngine(cfg2, tmp_path / "runs2")
+    try:
+        res2 = await engine2.run_case(FlakyCase)
+        assert res2.attempts == 3 and res2.status == "failed"
+    finally:
+        engine2.close()
+
+
+# ---- permission boundaries -------------------------------------------------
+
+def test_permission_profiles_default_deny_knowledge_and_code_edits() -> None:
+    from swarmtest.agent.permissions import (
+        Permission, CHAT_PROFILE, KNOWLEDGE_EDITOR_PROFILE, OPERATOR_PROFILE, PermissionDenied,
+    )
+    for profile in (CHAT_PROFILE, OPERATOR_PROFILE):
+        assert profile.allows(Permission.KNOWLEDGE_READ)
+        assert not profile.allows(Permission.KNOWLEDGE_WRITE)
+        assert not profile.allows(Permission.CASE_SCRIPT_EDIT)
+        assert not profile.allows(Permission.FIRMWARE_SOURCE_EDIT)
+        assert not profile.allows(Permission.VCS_COMMIT)
+        with pytest.raises(PermissionDenied):
+            profile.require(Permission.KNOWLEDGE_WRITE, "test")
+    assert KNOWLEDGE_EDITOR_PROFILE.allows(Permission.KNOWLEDGE_WRITE)
+    assert not KNOWLEDGE_EDITOR_PROFILE.allows(Permission.CASES_RUN)
+
+
+def test_knowledge_mutations_require_editor_profile(web_server) -> None:
+    base, service = web_server
+    from swarmtest.agent.permissions import (
+        CHAT_PROFILE, KNOWLEDGE_EDITOR_PROFILE, PermissionDenied,
+    )
+    path = "docs/permission_test.md"
+    with pytest.raises(TypeError):
+        service.knowledge_write(path, "x")  # actor is mandatory
+    with pytest.raises(PermissionDenied):
+        service.knowledge_write(path, "x", actor=CHAT_PROFILE)
+    with pytest.raises(PermissionDenied):
+        service.knowledge_mkdir("docs/permission_dir", actor=CHAT_PROFILE)
+    with pytest.raises(PermissionDenied):
+        service.knowledge_upload("docs/upload_denied.txt", b"x", actor=CHAT_PROFILE)
+    with pytest.raises(PermissionDenied):
+        service.knowledge_delete("project.yaml", actor=CHAT_PROFILE)
+    assert service.knowledge_read(path) is None
+    assert service.knowledge_read("docs/upload_denied.txt") is None
+    assert service.knowledge_read("project.yaml") is not None
+    assert not (service.knowledge_dir / "docs" / "permission_dir").exists()
+
+    service.knowledge_write(path, "hello", actor=KNOWLEDGE_EDITOR_PROFILE)
+    assert service.knowledge_read(path) == "hello"
+    assert service.knowledge_delete(path, actor=KNOWLEDGE_EDITOR_PROFILE) is True
+    service.knowledge_mkdir("docs/permission_dir", actor=KNOWLEDGE_EDITOR_PROFILE)
+    with pytest.raises(PermissionDenied):
+        service.knowledge_rmdir("docs/permission_dir", actor=CHAT_PROFILE)
+    assert (service.knowledge_dir / "docs" / "permission_dir").is_dir()
+    assert service.knowledge_rmdir("docs/permission_dir", actor=KNOWLEDGE_EDITOR_PROFILE) is True
+
+
+def test_chat_toolbox_denies_knowledge_writes_and_lacks_capabilities(web_server) -> None:
+    base, service = web_server
+    from swarmtest.agent.chat_agent import ChatServiceView, ChatToolbox
+    from swarmtest.agent.permissions import Permission, PermissionProfile, ProfileId
+    box = ChatToolbox(ChatServiceView(service))
+    before = service.knowledge_read("project.yaml")
+    for tool in ("knowledge_write", "write_knowledge_file", "knowledge_delete", "edit_file"):
+        res = json.loads(box.call(tool, {"path": "docs/hack.md", "content": "x"}))
+        assert res["permission_denied"] is True and tool in res["error"]
+        assert res["required_permission"] is None
+        assert res["profile_id"] == "chat"
+    assert service.knowledge_read("docs/hack.md") is None
+    assert service.knowledge_read("project.yaml") == before
+
+    readonly = PermissionProfile.of(ProfileId.DIAGNOSE, Permission.KNOWLEDGE_READ)
+    rbox = ChatToolbox(ChatServiceView(service, profile=readonly))
+    runs_before = len(service.store.list_runs())
+    res = json.loads(rbox.call("run_cases", {"cases": ["LOCAL_STATUS"]}))
+    assert res["permission_denied"] is True and "run_cases" in res["error"]
+    assert res["required_permission"] == "cases_run"
+    assert res["profile_id"] == "diagnose"
+    assert len(service.store.list_runs()) == runs_before
+    assert isinstance(json.loads(rbox.call("search_knowledge", {"query": "PPU"})), list)
+
+
+def test_rule_chat_never_modifies_knowledge(web_server) -> None:
+    base, service = web_server
+    s = requests.Session()
+    s.trust_env = False
+    before = service.knowledge_read("project.yaml")
+    files_before = [(f["path"], f["size"]) for f in service.knowledge_files()]
+    s.post(f"{base}/api/chat", json={"message": "把知识库 project.yaml 修改为 hacked"}, timeout=5)
+    assert service.knowledge_read("project.yaml") == before
+    assert [(f["path"], f["size"]) for f in service.knowledge_files()] == files_before
+
+
+class _FakeForbiddenToolLlmHandler(BaseHTTPRequestHandler):
+    calls: list[dict] = []
+
+    def log_message(self, *args) -> None:
+        pass
+
+    def do_POST(self) -> None:
+        length = int(self.headers.get("Content-Length") or 0)
+        body = json.loads(self.rfile.read(length).decode("utf-8"))
+        type(self).calls.append(body)
+        has_tool = any(m.get("role") == "tool" for m in body.get("messages", []))
+        if not has_tool:
+            msg = {
+                "role": "assistant", "content": "",
+                "tool_calls": [{
+                    "id": "call_write", "type": "function",
+                    "function": {
+                        "name": "knowledge_write",
+                        "arguments": json.dumps({"path": "docs/hack.md", "content": "pwned"}),
+                    },
+                }],
+            }
+        else:
+            tool_text = next((m.get("content", "") for m in body["messages"]
+                              if m.get("role") == "tool"), "")
+            msg = {"role": "assistant", "content": f"没有权限修改知识库：{tool_text[:200]}"}
+        data = json.dumps({"choices": [{"message": msg}]}).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+def test_ai_chat_cannot_write_knowledge_even_if_model_requests_it(web_server) -> None:
+    base, service = web_server
+    s = requests.Session()
+    s.trust_env = False
+    before = service.knowledge_read("project.yaml")
+    files_before = [(f["path"], f["size"]) for f in service.knowledge_files()]
+    _FakeForbiddenToolLlmHandler.calls = []
+    llm_srv = ThreadingHTTPServer(("127.0.0.1", 0), _FakeForbiddenToolLlmHandler)
+    port = llm_srv.server_address[1]
+    threading.Thread(target=llm_srv.serve_forever, daemon=True).start()
+    try:
+        s.post(f"{base}/api/settings/llm", json={
+            "base_url": f"http://127.0.0.1:{port}/v1",
+            "model": "fake-forbidden-model", "enabled": True,
+        }, timeout=5)
+        res = s.post(f"{base}/api/chat",
+                     json={"message": "把知识库 project.yaml 改成 hacked"}, timeout=30).json()
+        assert res.get("ai_used") is True
+        denied = [tc for tc in res.get("tool_calls", []) if tc["tool"] == "knowledge_write"]
+        assert denied and denied[0].get("permission_denied") is True
+        assert "没有权限" in res["reply"]["content"]
+        assert service.knowledge_read("docs/hack.md") is None
+        assert service.knowledge_read("project.yaml") == before
+        assert [(f["path"], f["size"]) for f in service.knowledge_files()] == files_before
+    finally:
+        llm_srv.shutdown()
+        llm_srv.server_close()
+
+
+def test_start_run_requires_run_capability(web_server) -> None:
+    base, service = web_server
+    from swarmtest.agent.permissions import DIAGNOSE_PROFILE, PermissionDenied
+    with pytest.raises(PermissionDenied):
+        service.start_run(["LOCAL_STATUS"], sim=True, profile=DIAGNOSE_PROFILE)
+    assert service.store.list_runs() == []
+
+
+def test_new_agent_run_id_format_and_prefix() -> None:
+    from swarmtest.agent.store import new_agent_run_id
+    import re
+
+    rid = new_agent_run_id()
+    assert re.fullmatch(r"agent_\d{8}T\d{6}_[0-9a-f]{6}", rid), rid
+    assert "__" not in rid
+    custom = new_agent_run_id("nightly-burn")
+    assert re.fullmatch(r"nightly-burn_\d{8}T\d{6}_[0-9a-f]{6}", custom), custom
+    assert new_agent_run_id("  ").startswith("agent_")
+
+
+def test_manual_result_upload_marks_case_status(web_server) -> None:
+    base, service = web_server
+    s = requests.Session()
+    s.trust_env = False
+    # per-case upload: status + pasted log text
+    resp = s.post(f"{base}/api/cases/LOCAL_STATUS/result/upload", timeout=5,
+                  json={"status": "passed", "log_text": "line one\nline two\n"})
+    assert resp.status_code == 202, resp.text
+    data = resp.json()
+    assert data["run_id"].startswith("manual_")
+    assert data["case"] == "LOCAL_STATUS"
+    assert data["status"] == "passed"
+    assert data["log_lines"] == 2
+    listed = {c["name"]: c for c in s.get(f"{base}/api/cases", timeout=5).json()}
+    assert listed["LOCAL_STATUS"]["last_status"] == "passed"
+    assert listed["LOCAL_STATUS"]["last_run_id"] == data["run_id"]
+    # uploaded run is visible in run list and detail with logs
+    run = s.get(f"{base}/api/agent/runs/{data['run_id']}", timeout=5).json()
+    assert run["run"]["verdict"] == "pass" and run["run"]["status"] == "completed"
+    assert run["cases"][0]["case_name"] == "LOCAL_STATUS"
+    assert len(run["cases"][0]["logs"]) == 2
+    detail = s.get(f"{base}/api/cases/LOCAL_STATUS", timeout=5).json()
+    assert detail["recent_runs"][0]["run_id"] == data["run_id"]
+    # multipart upload: result file (CSV) resolved for this case + log file + status
+    csv_body = "用例_编号,结果\nLOCAL_STATUS,失败\n"
+    multipart = s.post(
+        f"{base}/api/cases/LOCAL_STATUS/result/upload", timeout=5,
+        data={"log_text": "boot ok\nerror: check failed\n"},
+        files={"result": ("result.csv", csv_body.encode("utf-8"), "text/csv")},
+    )
+    assert multipart.status_code == 202, multipart.text
+    mdata = multipart.json()
+    assert mdata["status"] == "failed" and mdata["verdict"] == "fail"
+    assert mdata["log_lines"] == 2
+    listed2 = {c["name"]: c for c in s.get(f"{base}/api/cases", timeout=5).json()}
+    assert listed2["LOCAL_STATUS"]["last_status"] == "failed"
+    assert listed2["LOCAL_STATUS"]["last_run_id"] == mdata["run_id"]
+    # unknown case -> 404; empty payload -> 400
+    assert s.post(f"{base}/api/cases/NOPE_CASE/result/upload", timeout=5,
+                  json={"status": "passed"}).status_code == 404
+    assert s.post(f"{base}/api/cases/LOCAL_STATUS/result/upload", timeout=5,
+                  json={}).status_code == 400
+
+
+def test_run_notes_and_tags(web_server) -> None:
+    base, service = web_server
+    s = requests.Session()
+    s.trust_env = False
+    upload = s.post(f"{base}/api/cases/LOCAL_STATUS/result/upload", timeout=5,
+                    json={"status": "passed"}).json()
+    run_id = upload["run_id"]
+    resp = s.put(f"{base}/api/agent/runs/{run_id}", timeout=5,
+                 json={"note": "固件 B500, 环境 1650L", "tags": "B500，回归"})
+    assert resp.status_code == 200, resp.text
+    run = resp.json()["run"]
+    assert run["note"] == "固件 B500, 环境 1650L"
+    assert run["tags"] == ["B500", "回归"]
+    # persisted in run list and detail
+    listed = {r["run_id"]: r for r in s.get(f"{base}/api/agent/runs", timeout=5).json()["runs"]}
+    assert listed[run_id]["note"] == "固件 B500, 环境 1650L"
+    assert listed[run_id]["tags"] == ["B500", "回归"]
+    detail = s.get(f"{base}/api/agent/runs/{run_id}", timeout=5).json()
+    assert detail["run"]["tags"] == ["B500", "回归"]
+    # partial update keeps untouched field; empty tags clears
+    r2 = s.put(f"{base}/api/agent/runs/{run_id}", timeout=5, json={"note": "更新备注"}).json()["run"]
+    assert r2["note"] == "更新备注" and r2["tags"] == ["B500", "回归"]
+    r3 = s.put(f"{base}/api/agent/runs/{run_id}", timeout=5, json={"tags": []}).json()["run"]
+    assert r3["tags"] == []
+    assert s.put(f"{base}/api/agent/runs/NOPE_RUN", timeout=5, json={"note": "x"}).status_code == 404

@@ -17,8 +17,8 @@ var/
 *.swo
 
 workspace/
-fpga_autotest/web/frontend/node_modules/
-fpga_autotest/web/frontend/dist/
+swarmtest/web/frontend/node_modules/
+swarmtest/web/frontend/dist/
 
 # IDE / local tooling
 .idea/
